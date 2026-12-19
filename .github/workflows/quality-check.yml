@@ -10,6 +10,7 @@ on:
       - "Tests/**"
       - "CMakeLists.txt"
       - "Makefile"
+      - "cmake/**"
       - ".github/workflows/quality-check.yml"
 
 concurrency:
@@ -73,14 +74,19 @@ jobs:
       - name: Clone JUCE
         run: git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git /tmp/JUCE
 
+      # FFmpeg は Configure CMake の中で cmake/build_ffmpeg.sh が静的ライブラリとしてビルドする。
+      # スクリプトが変わらない限り、ビルド済みのものをキャッシュから使う。
+      - name: Cache FFmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/build_ffmpeg.sh') }}
+
       - name: Configure CMake
         run: >
           cmake -S . -B build-ci
           -DJUCE_PATH=/tmp/JUCE
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-
-      - name: Install FFmpeg
-        run: brew install ffmpeg
 
       - name: Install Build Wrapper
         uses: SonarSource/sonarqube-scan-action/install-build-wrapper@v8 # NOSONAR

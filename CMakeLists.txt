@@ -16,13 +16,12 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "12.3" CACHE STRING "Minimum macOS version (Scre
 set(JUCE_PATH "/Volumes/AUDITIVE/development/JUCE" CACHE PATH "Path to JUCE")
 add_subdirectory(${JUCE_PATH} JUCE)
 
-# 配布ビルド設定: FFmpeg dylib を埋め込み + Hardened Runtime + entitlements
-# 開発時はデフォルト OFF（Hardened Runtime + ad-hoc 署名 + 外部 dylib の組み合わせは
-# library validation で起動失敗するため。また毎ビルドの再署名は TCC をリセットするため）。
-# CI/配布ビルドでは -DDAWCAST_EMBED_FFMPEG=ON を指定する。
-option(DAWCAST_EMBED_FFMPEG "Embed FFmpeg dylibs and enable Hardened Runtime for distribution" OFF)
+# 配布ビルド設定: Hardened Runtime + entitlements
+# 開発時はデフォルト OFF（毎ビルドの再署名は TCC をリセットするため）。
+# CI/配布ビルドでは -DDAWCAST_DISTRIBUTION=ON を指定する。
+option(DAWCAST_DISTRIBUTION "Enable Hardened Runtime and entitlements for distribution" OFF)
 
-if(DAWCAST_EMBED_FFMPEG)
+if(DAWCAST_DISTRIBUTION)
     set(DAWCAST_HARDENED_RUNTIME TRUE)
 else()
     set(DAWCAST_HARDENED_RUNTIME FALSE)
@@ -110,12 +109,27 @@ target_include_directories(DawCastRecorder
         ${CMAKE_CURRENT_SOURCE_DIR}/Source
 )
 
-# FFmpeg のヘッダ・ライブラリパス（Homebrew デフォルト、CI では上書き可）
-set(FFMPEG_PREFIX "/opt/homebrew/opt/ffmpeg" CACHE PATH "Path to FFmpeg installation")
+# FFmpeg: 必要な機能だけを静的ライブラリとして自前でビルドしてリンクする。
+# Homebrew の dylib にリンクすると、brew upgrade や配布先の環境で
+# 録画アプリが起動しなくなるため（理由の詳細は cmake/build_ffmpeg.sh）。
+# 初回の configure でダウンロードとビルドを行い（数分）、以降はビルド済みなら何もしない。
+set(DAWCAST_FFMPEG_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg"
+    CACHE PATH "Install prefix of the static FFmpeg built by cmake/build_ffmpeg.sh")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_ffmpeg.sh")
+execute_process(
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_ffmpeg.sh"
+        "${DAWCAST_FFMPEG_PREFIX}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg-src"
+    RESULT_VARIABLE DAWCAST_FFMPEG_BUILD_RESULT
+)
+if(NOT DAWCAST_FFMPEG_BUILD_RESULT EQUAL 0)
+    message(FATAL_ERROR "Failed to build FFmpeg (cmake/build_ffmpeg.sh)")
+endif()
 
 target_include_directories(DawCastRecorder
     PRIVATE
-        ${FFMPEG_PREFIX}/include
+        ${DAWCAST_FFMPEG_PREFIX}/include
 )
 
 # ScreenRecorder.mm は ARC（自動参照カウント）が必要
@@ -135,11 +149,15 @@ target_link_libraries(DawCastRecorder
         "-framework CoreMedia"
         "-framework CoreVideo"
         "-framework Metal"
-        "${FFMPEG_PREFIX}/lib/libavcodec.dylib"
-        "${FFMPEG_PREFIX}/lib/libavformat.dylib"
-        "${FFMPEG_PREFIX}/lib/libavutil.dylib"
-        "${FFMPEG_PREFIX}/lib/libswresample.dylib"
-        "${FFMPEG_PREFIX}/lib/libswscale.dylib"
+        # 静的ライブラリは依存される側を後に並べる（pkg-config --static --libs の順）
+        "${DAWCAST_FFMPEG_PREFIX}/lib/libavformat.a"
+        "${DAWCAST_FFMPEG_PREFIX}/lib/libavcodec.a"
+        "${DAWCAST_FFMPEG_PREFIX}/lib/libswscale.a"
+        "${DAWCAST_FFMPEG_PREFIX}/lib/libswresample.a"
+        "${DAWCAST_FFMPEG_PREFIX}/lib/libavutil.a"
+        "-framework CoreFoundation"
+        "-framework CoreServices"
+        m
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -148,24 +166,15 @@ target_link_libraries(DawCastRecorder
 
 # ─── パッケージング: DawCastRecorder.app を VST3 バンドルに同梱 ─
 
-# ─── FFmpeg dylib を DawCastRecorder.app/Contents/Frameworks/ に埋め込む ─
-# 配布時のみ実行（option DAWCAST_EMBED_FFMPEG）。
-# 開発時は Homebrew の絶対パス dylib を直接ロードする。
-if(DAWCAST_EMBED_FFMPEG)
+# ─── 配布ビルド: Hardened Runtime + entitlements で署名し直す ─
+if(DAWCAST_DISTRIBUTION)
     add_custom_command(TARGET DawCastRecorder POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_BUNDLE_DIR:DawCastRecorder>/Contents/Frameworks"
-        COMMAND "${CMAKE_SOURCE_DIR}/cmake/embed_ffmpeg.sh"
-            "${FFMPEG_PREFIX}/lib"
-            "$<TARGET_BUNDLE_DIR:DawCastRecorder>/Contents/Frameworks"
-            "$<TARGET_FILE:DawCastRecorder>"
-        # install_name_tool で署名が無効化されるため再署名（Hardened Runtime + entitlements を保持）
         COMMAND /usr/bin/codesign --force --sign -
             --options runtime
             --entitlements "${CMAKE_CURRENT_BINARY_DIR}/DawCastRecorder_artefacts/JuceLibraryCode/DawCastRecorder.entitlements"
             --deep
             "$<TARGET_BUNDLE_DIR:DawCastRecorder>"
-        COMMENT "Embedding FFmpeg dylibs and re-signing DawCastRecorder.app"
+        COMMENT "Re-signing DawCastRecorder.app with Hardened Runtime"
         VERBATIM
     )
 endif()
@@ -174,8 +183,8 @@ endif()
 # ad-hoc 署名（--sign -）はビルドごとに CDHash が変わり TCC が毎回ダイアログを出す。
 # 自己署名証明書なら TCC が「証明書アンカー + Bundle ID」で追跡するため
 # コードを変更してリビルドしてもダイアログが再表示されない。
-# 配布ビルド（DAWCAST_EMBED_FFMPEG=ON）は CI で別途署名するため影響なし。
-if(NOT DAWCAST_EMBED_FFMPEG)
+# 配布ビルド（DAWCAST_DISTRIBUTION=ON）は上の POST_BUILD で署名するため影響なし。
+if(NOT DAWCAST_DISTRIBUTION)
     # ビルド時は ad-hoc 署名（パスワード不要）。
     # TCC が必要な "DawCast Dev" 署名は make install 時に実施する。
     set_target_properties(DawCastRecorder PROPERTIES

@@ -3,6 +3,9 @@ build/
 build-clangd/
 cmake-build-*/
 
+# FFmpeg（cmake/build_ffmpeg.sh がダウンロード・ビルドする）
+third_party/
+
 # IDE
 .idea/
 .vscode/

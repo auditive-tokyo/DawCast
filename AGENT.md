@@ -15,7 +15,7 @@ GPU（Metal）を前提とした設計のため Intel Mac は非対応。
 - **言語**: C++
 - **フレームワーク**: JUCE（VST プラグイン + 録画アプリ両方）
 - **ビルドシステム**: CMake
-- **動画エンコード**: FFmpeg（VideoToolbox H.264/H.265 / libfdk_aac / ProRes）
+- **動画エンコード**: FFmpeg（VideoToolbox H.264 / ProRes、組み込み AAC）。必要な機能だけを静的ライブラリとして自前でビルドしてリンクする（`cmake/build_ffmpeg.sh`）
 - **GPU**: Metal（Apple Silicon 内蔵 GPU）
 - **画面キャプチャ**: ScreenCaptureKit（macOS 12.3+）
 - **ハードウェアエンコード**: VideoToolbox（Apple Silicon Media Engine）
@@ -210,6 +210,12 @@ cmake -B build -S .
 cmake --build build --config Release
 ```
 
+初回の configure で、`cmake/build_ffmpeg.sh` が FFmpeg のソースをダウンロードし、静的ライブラリとして `third_party/ffmpeg` にビルドする（数分かかる。git には入れない）。2 回目以降は、スクリプトが変わらない限り何もしない。Homebrew の ffmpeg は使わない。
+
+- 有効にしているのは `FFmpegMuxer.cpp` で使う機能だけ（エンコーダ: `h264_videotoolbox` / `prores_videotoolbox` / `prores_ks` / `aac`、muxer: mp4 / mov）。新しいエンコーダやフォーマットを使うときは、スクリプトの `--enable-encoder` などに追加する。
+- GPL の部品（libx264 など）は入れない。FFmpeg のライセンスは LGPL 2.1 以降のまま。
+- 録画アプリは macOS のシステムライブラリ以外に依存しない。Release ワークフローが `otool -L` で確認する。
+
 ビルド成果物:
 
 - VST3 プラグイン（`.vst3`）
@@ -390,17 +396,17 @@ cmake --build build --config Release
 - **ビデオ**:
   - 入力: BGRA（ScreenCaptureKit の `CVPixelBuffer` と一致）
   - `sws_scale` で BGRA → yuv420p（H.264）または yuv422p10le（ProRes）に変換
-  - H.264 エンコーダ: `h264_videotoolbox`（VideoToolbox HW）→ `libx264`（SW）の順でフォールバック
+  - H.264 エンコーダ: `h264_videotoolbox`（VideoToolbox HW）。`libx264`（SW）へのフォールバックがコードにあるが、GPL のため FFmpeg に含めていない
   - ProRes エンコーダ: `prores_videotoolbox`（HW）→ `prores_ks`（SW）の順でフォールバック
 - **オーディオ**:
   - 入力: `juce::AudioBuffer<float>`（float planar、JUCE の `processBlock` 形式）
   - `swr_convert` で float planar → AAC エンコーダのサンプルフォーマットに変換
   - `AVAudioFifo` でサイズ可変入力を frame_size（1024 samples）単位に整列
-  - エンコーダ: `libfdk_aac`（高品質）→ 組み込み `aac` の順でフォールバック
+  - エンコーダ: 組み込み `aac`（コードは先に `libfdk_aac` を探すが、配布できないライセンスのため FFmpeg に含めていない）
   - ビットレート: 192 kbps
 - **同期**: PTS はフレーム/サンプル単位でインクリメント（`timestampSeconds` は今後 TODO #10 で A/V 同期に利用）
 - **`close()`**: FIFO に残った音声を最終フレームとしてフラッシュ → エンコーダドレイン → `av_write_trailer`
-- CMakeLists.txt に `libswscale.dylib` リンクを追加済み
+- FFmpeg は静的ライブラリ（`libavformat.a` など）としてリンクする（「ビルド手順」を参照）
 
 ### 優先度 中
 
@@ -452,9 +458,9 @@ IPC "stop" → stopCapture()
 - `HARDENED_RUNTIME_ENABLED TRUE`（DawCastPlugin / DawCastRecorder 両方に設定）
 - `HARDENED_RUNTIME_OPTIONS "com.apple.security.device.screen-capture"` entitlement を追加（`flags=0x10002(adhoc,runtime)` で確認済み）
 - App Sandbox は録画アプリ側で無効（デフォルト無効、明示的設定不要）
-- FFmpeg dylib を `DawCastRecorder.app/Contents/Frameworks/` に埋め込み（`cmake/embed_ffmpeg.sh` + POST_BUILD）
-  - `otool -L` で参照 dylib を動的検出、`install_name_tool` で `@executable_path/../Frameworks/` に書き換え
-  - POST_BUILD 末尾に `codesign --options runtime --entitlements ... --deep` で再署名して Hardened Runtime を保持
+- 配布ビルドは `-DDAWCAST_DISTRIBUTION=ON` で Hardened Runtime を有効にする（開発ビルドでは OFF）
+  - POST_BUILD で `codesign --options runtime --entitlements ... --deep` で署名し直す
+  - FFmpeg は静的リンクなので、dylib の同梱や `install_name_tool` での書き換えは要らない（以前の `cmake/embed_ffmpeg.sh` は、Homebrew の ffmpeg が依存する x264 などを同梱しておらず、配布先で起動しないおそれがあったため廃止）
 
 #### 10. 音声・映像の同期検証
 

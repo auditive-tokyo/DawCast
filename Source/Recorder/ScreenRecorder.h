@@ -112,6 +112,13 @@ public:
    */
   static bool hasScreenRecordingPermission() noexcept;
 
+  /**
+   * 範囲選択 UI（RegionSelectorWindow）を出す画面の backingScaleFactor。
+   * Retina / HiDPI なら 2.0、等倍なら 1.0。
+   * 範囲はポイント単位で選ばれるので、これを掛けると画素数になる。
+   */
+  static double regionScreenScaleFactor() noexcept;
+
 private:
   struct Impl;
   std::unique_ptr<Impl> impl;

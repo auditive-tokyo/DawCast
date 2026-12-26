@@ -10,6 +10,8 @@
 
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
+#include <algorithm>
+#include <cmath>
 
 // ─── 音声ポンプスレッド ────────────────────────────────────────────
 // AudioReceiver をポーリングして FFmpegMuxer に流す専用スレッド。
@@ -196,20 +198,29 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
     region.height = regionH;
   }
 
-  // region モードのときは選択サイズを出力解像度にする（偶数アラインメント済み）
+  // region モードのときは選択範囲を画素数に直したサイズを出力解像度にする。
+  // 選択範囲はポイント単位なので、Retina / HiDPI（倍率 2）では 2 倍する。
+  // キャプチャにも同じサイズを渡し、取り込んだ画素を縮めずにそのまま書き出す。
   // それ以外は JSON の outputWidth/Height を優先（プラグイン UI で HD/4K 選択）
+  const bool useRegion = modeStr == "region" && regionW > 0 && regionH > 0;
+  const double regionScale =
+      useRegion ? ScreenRecorder::regionScreenScaleFactor() : 1.0;
+  const auto toEvenPixels = [regionScale](int points) {
+    // H.264 (yuv420p) は奇数サイズを受け付けないため偶数に切り下げる
+    return std::max(2, static_cast<int>(std::lround(points * regionScale)) & ~1);
+  };
   const auto requestedW = static_cast<int>(json["outputWidth"]);
   const auto requestedH = static_cast<int>(json["outputHeight"]);
   int kOutputWidth;
-  if (modeStr == "region" && regionW > 0)
-    kOutputWidth = regionW;
+  if (useRegion)
+    kOutputWidth = toEvenPixels(regionW);
   else if (requestedW > 0)
     kOutputWidth = requestedW;
   else
     kOutputWidth = 1920;
   int kOutputHeight;
-  if (modeStr == "region" && regionH > 0)
-    kOutputHeight = regionH;
+  if (useRegion)
+    kOutputHeight = toEvenPixels(regionH);
   else if (requestedH > 0)
     kOutputHeight = requestedH;
   else
@@ -261,11 +272,13 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
   audioPump->startThread();
 
   // ── ScreenRecorder 起動 ────────────────────────────────────────
-  // キャプチャは常にネイティブ解像度 (display.width × backingScaleFactor)。
+  // 全画面・アプリのキャプチャはネイティブ解像度 (display.width × backingScaleFactor)。
   // Retina ディスプレイで 4K 選択時は真の 4K、それ以外は swscale で拡縮される。
-  // CustomRegion は ScreenRecorder 内部で region.width × scale に設定される。
-  if (!screenRecorder->startRecording(mode, kOutputFps, /*width=*/0,
-                                      /*height=*/0, appTarget, region)) {
+  // CustomRegion は出力と同じサイズ（選択範囲 × 倍率）で取り込む。
+  const int captureW = useRegion ? kOutputWidth : 0;
+  const int captureH = useRegion ? kOutputHeight : 0;
+  if (!screenRecorder->startRecording(mode, kOutputFps, captureW, captureH,
+                                      appTarget, region)) {
     audioPump->stopThread(1000);
     audioPump.reset();
     audioReceiver->close();

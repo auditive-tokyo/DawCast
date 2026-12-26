@@ -388,7 +388,7 @@ cmake --build build --config Release
   - キャンセルコールバック → IPC エラー送信
   - `display` / `application` → `beginCapture(json, 0,0,0,0)` を直接呼ぶ（同期）
 - **`RecorderApp::beginCapture()`** — 実際の録画開始処理（FFmpegMuxer::open → AudioReceiver → AudioPumpThread → ScreenRecorder::startRecording）
-  - region モード時は選択サイズを muxer の出力解像度にも使用（sws_scale の入出力を一致させる）
+  - region モード時は「選択サイズ（pt）× 画面の倍率（`ScreenRecorder::regionScreenScaleFactor()`）」を偶数に揃えたサイズを、muxer の出力解像度とキャプチャサイズの両方に使う（sws_scale の入出力を一致させ、Retina で取り込んだ画素を縮めない）。プラグインで選んだ HD/4K は region モードでは使わない
 
 #### 6. ✅ FFmpeg mux（実装済み）
 

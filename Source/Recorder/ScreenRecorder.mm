@@ -334,3 +334,11 @@ bool ScreenRecorder::hasScreenRecordingPermission() noexcept {
   // CGPreflightScreenCaptureAccess() はダイアログを出さないため使用しない。
   return CGRequestScreenCaptureAccess() == YES;
 }
+
+double ScreenRecorder::regionScreenScaleFactor() noexcept {
+  // RegionSelectorWindow と同じ画面（[NSScreen mainScreen]）を見る
+  const NSScreen *screen = [NSScreen mainScreen];
+  return (screen != nil && screen.backingScaleFactor > 0.0)
+             ? static_cast<double>(screen.backingScaleFactor)
+             : 1.0;
+}

@@ -1,6 +1,7 @@
 #!/bin/bash
 # build_ffmpeg.sh — DawCastRecorder が使う分だけの FFmpeg を静的ライブラリとしてビルドする
-# Usage: build_ffmpeg.sh <install_prefix> <work_dir>
+# Usage: build_ffmpeg.sh <install_prefix> <work_dir> <macos_min_version>
+#   <macos_min_version> は CMakeLists.txt の CMAKE_OSX_DEPLOYMENT_TARGET を渡す
 #
 # なぜ自前でビルドするか:
 #   Homebrew の ffmpeg の dylib にリンクすると、brew upgrade で dylib の
@@ -23,12 +24,11 @@ set -euo pipefail
 FFMPEG_VERSION="9.1"
 FFMPEG_SHA256="1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
-MACOS_MIN="12.3" # CMakeLists.txt の CMAKE_OSX_DEPLOYMENT_TARGET と合わせる
-
 PREFIX="${1:-}"
 WORK_DIR="${2:-}"
-if [[ -z "$PREFIX" || -z "$WORK_DIR" ]]; then
-    echo "Usage: build_ffmpeg.sh <install_prefix> <work_dir>" >&2
+MACOS_MIN="${3:-}"
+if [[ -z "$PREFIX" || -z "$WORK_DIR" || -z "$MACOS_MIN" ]]; then
+    echo "Usage: build_ffmpeg.sh <install_prefix> <work_dir> <macos_min_version>" >&2
     exit 1
 fi
 
@@ -67,7 +67,7 @@ TARBALL="$WORK_DIR/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 SRC_DIR="$WORK_DIR/ffmpeg-${FFMPEG_VERSION}"
 
 if [[ ! -f "$TARBALL" ]] || ! echo "${FFMPEG_SHA256}  ${TARBALL}" | shasum -a 256 -c --status; then
-    curl -fL --retry 3 -o "$TARBALL.part" "$FFMPEG_URL"
+    curl --proto '=https' --tlsv1.2 -fL --retry 3 -o "$TARBALL.part" "$FFMPEG_URL"
     mv "$TARBALL.part" "$TARBALL"
 fi
 if ! echo "${FFMPEG_SHA256}  ${TARBALL}" | shasum -a 256 -c --status; then

@@ -33,7 +33,7 @@ Insert it on your master channel, press REC, and you're recording.
 | AUv2   | macOS, Apple Silicon |
 | VST3   | macOS, Apple Silicon |
 
-macOS on Apple Silicon only. Intel Macs and Windows/Linux are not supported.
+macOS 12.3 or later on Apple Silicon (tested on macOS 15 only; other versions are untested). Intel Macs and Windows/Linux are not supported.
 
 For DAW-specific test results and full compatibility details, see [Compatibility Page](docs/compatibility.md).
 

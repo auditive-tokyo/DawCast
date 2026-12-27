@@ -61,8 +61,6 @@ jobs:
           cmake -S . -B build-release
           -DJUCE_PATH=/tmp/JUCE
           -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_OSX_ARCHITECTURES=arm64
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3
           -DDAWCAST_DISTRIBUTION=ON
 
       # DawCastRecorder は DawCastPlugin_VST3 の依存として自動ビルドされる
@@ -91,18 +89,34 @@ jobs:
           [[ -d "$VST3" ]] || { echo "::error::VST3 bundle not found"; exit 1; }
           [[ -d "$AU"   ]] || { echo "::error::AU bundle not found";   exit 1; }
 
-          # 録画アプリが macOS のシステムライブラリ以外を参照していないか確認する
-          # （Homebrew などの dylib を参照していると、配布先の Mac で起動しない）
+          # 最低 macOS バージョン（CMakeLists.txt の DAWCAST_MACOS_MIN_VERSION）
+          MIN_VERSION=$(sed -n 's/^set(DAWCAST_MACOS_MIN_VERSION "\([0-9.]*\)").*/\1/p' CMakeLists.txt)
+          [[ -n "$MIN_VERSION" ]] || { echo "::error::DAWCAST_MACOS_MIN_VERSION not found"; exit 1; }
+
           for BUNDLE in "$VST3" "$AU"; do
+            PLUGIN="$BUNDLE/Contents/MacOS/DawCast"
             RECORDER="$BUNDLE/Contents/Resources/DawCastRecorder.app/Contents/MacOS/DawCastRecorder"
-            [[ -f "$RECORDER" ]] || { echo "::error::DawCastRecorder not found in $BUNDLE"; exit 1; }
-            NON_SYSTEM=$(otool -L "$RECORDER" | tail -n +2 | awk '{print $1}' \
-              | grep -v -E '^(/System/Library/|/usr/lib/)' || true)
-            if [[ -n "$NON_SYSTEM" ]]; then
-              echo "::error::DawCastRecorder links non-system libraries:"
-              echo "$NON_SYSTEM"
-              exit 1
-            fi
+            for BINARY in "$PLUGIN" "$RECORDER"; do
+              [[ -f "$BINARY" ]] || { echo "::error::$BINARY not found"; exit 1; }
+
+              # 指定した最低バージョン向けにビルドされているか確認する
+              # （指定が効いていないと、ビルドした runner の macOS が最低バージョンになる）
+              BUILT_FOR=$(vtool -show-build "$BINARY" | awk '$1 == "minos" { print $2 }' | sort -u)
+              [[ "$BUILT_FOR" == "$MIN_VERSION" ]] || {
+                echo "::error::$BINARY is built for macOS ${BUILT_FOR:-unknown}, expected $MIN_VERSION"
+                exit 1
+              }
+
+              # macOS のシステムライブラリ以外を参照していないか確認する
+              # （Homebrew などの dylib を参照していると、配布先の Mac で起動しない）
+              NON_SYSTEM=$(otool -L "$BINARY" | tail -n +2 | awk '{print $1}' \
+                | grep -v -E '^(/System/Library/|/usr/lib/)' || true)
+              if [[ -n "$NON_SYSTEM" ]]; then
+                echo "::error::$BINARY links non-system libraries:"
+                echo "$NON_SYSTEM"
+                exit 1
+              fi
+            done
           done
 
           (cd "$(dirname "$VST3")" && zip -r "$GITHUB_WORKSPACE/DawCast-${VERSION}-VST3-macOS.zip" "DawCast.vst3")

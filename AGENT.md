@@ -216,6 +216,12 @@ cmake --build build --config Release
 - GPL の部品（libx264 など）は入れない。FFmpeg のライセンスは LGPL 2.1 以降のまま。
 - 録画アプリは macOS のシステムライブラリ以外に依存しない。Release ワークフローが `otool -L` で確認する。
 
+最低 macOS バージョンは `CMakeLists.txt` の `DAWCAST_MACOS_MIN_VERSION`（12.3）だけで決める。
+
+- `project()` より前で `CMAKE_OSX_DEPLOYMENT_TARGET` に入れる。後に書くと効かず、ビルドした Mac の macOS が最低バージョンになる（以前はそうなっていて、手元のビルドが 15.2 向けになっていた）。
+- FFmpeg も同じ値でビルドする（CMake が `build_ffmpeg.sh` に渡す）。
+- Release ワークフローが、プラグインと録画アプリの実行ファイルの `minos`（`vtool -show-build`）がこの値と一致するかを検査する。
+
 ビルド成果物:
 
 - VST3 プラグイン（`.vst3`）

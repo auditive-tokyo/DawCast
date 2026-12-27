@@ -58,6 +58,7 @@ private:
   std::unique_ptr<OutputManager> outputManager;
   std::unique_ptr<RegionSelectorWindow> regionSelector;
   std::unique_ptr<RecordingBorderWindow> recordingBorder;
+  std::unique_ptr<juce::FileLogger> fileLogger;
 
   // ─── 音声ポンプスレッド ───────────────────────────────────────
   struct AudioPumpThread;

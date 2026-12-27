@@ -117,6 +117,7 @@ void DawCastProcessor::getStateInformation(juce::MemoryBlock &destData) {
   xml->setAttribute("outputPath", outputPath);
   xml->setAttribute("captureMode", captureMode);
   xml->setAttribute("useProRes", useProRes ? 1 : 0);
+  xml->setAttribute("pcmAudio", pcmAudio ? 1 : 0);
   xml->setAttribute("resolution4K", resolution4K ? 1 : 0);
   copyXmlToBinary(*xml, destData);
 }
@@ -127,6 +128,7 @@ void DawCastProcessor::setStateInformation(const void *data, // NOSONAR - requir
     outputPath = xml->getStringAttribute("outputPath", outputPath);
     captureMode = xml->getStringAttribute("captureMode", captureMode);
     useProRes = xml->getIntAttribute("useProRes", useProRes ? 1 : 0) != 0;
+    pcmAudio = xml->getIntAttribute("pcmAudio", pcmAudio ? 1 : 0) != 0;
     resolution4K =
         xml->getIntAttribute("resolution4K", resolution4K ? 1 : 0) != 0;
   }
@@ -148,6 +150,7 @@ void DawCastProcessor::startRecording(const IPCClient::StartParams &params) {
   p.sampleRate = currentSampleRate;
   p.outputPath = outputPath;
   p.useProRes = useProRes;
+  p.pcmAudio = pcmAudio;
   if (resolution4K) {
     p.outputWidth = 3840;
     p.outputHeight = 2160;

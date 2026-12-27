@@ -156,6 +156,7 @@ target_link_libraries(DawCastRecorder
         juce::juce_audio_utils
         "-framework ScreenCaptureKit"
         "-framework VideoToolbox"
+        "-framework AudioToolbox"
         "-framework AVFoundation"
         "-framework CoreMedia"
         "-framework CoreVideo"

@@ -99,6 +99,7 @@ void IPCClient::sendStart(const StartParams &params) {
     obj->setProperty("outputPath", juce::var(params.outputPath));
 
   obj->setProperty("useProRes", juce::var(params.useProRes));
+  obj->setProperty("pcmAudio", juce::var(params.pcmAudio));
 
   if (params.outputWidth > 0 && params.outputHeight > 0) {
     obj->setProperty("outputWidth", juce::var(params.outputWidth));

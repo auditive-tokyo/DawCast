@@ -23,7 +23,7 @@ Insert it on your master channel, press REC, and you're recording.
 
 - **Audio**: captured directly from DAW's internal audio buffer in `processBlock()` — zero routing setup
 - **Video**: screen capture via ScreenCaptureKit at up to 60fps, hardware-accelerated by Apple Silicon
-- **Output**: H.264/AAC MP4 or ProRes/AAC MOV — selectable in the plugin UI, muxed with sample-accurate A/V sync
+- **Output**: H.264 or ProRes 422 HQ video at a constant 60 fps, with AAC 320 kbps or uncompressed 24-bit PCM audio (MP4 for H.264 + AAC, MOV otherwise) — selectable in the plugin UI
 - **Two-process architecture**: the recorder runs as a separate background process, so it can never crash your DAW
 
 ## Supported Formats

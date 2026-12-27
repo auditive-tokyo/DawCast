@@ -18,22 +18,21 @@
 
 struct RecorderApp::AudioPumpThread : public juce::Thread {
   AudioPumpThread(AudioReceiver &ar, FFmpegMuxer &fm,
-                  juce::CriticalSection &lock, double recStartSecs, double sr)
+                  juce::CriticalSection &lock, double firstSecs, double sr)
       : juce::Thread("DawCast Audio Pump"), receiver(ar), muxer(fm),
-        muxerLock(lock), recordingStartSecs(recStartSecs), sampleRate(sr) {}
+        muxerLock(lock), firstSampleSecs(firstSecs), sampleRate(sr) {}
 
   void run() override {
     juce::AudioBuffer<float> buf(DawCastShm::kNumChannels, 1024);
-    int64_t samplesRead = 0; // 録画開始後に読み出した累積サンプル数
+    int64_t samplesRead = 0; // open() 後に読み出した累積サンプル数
 
     while (!threadShouldExit()) {
       const int got = receiver.read(buf, 1024);
       if (got > 0) {
-        // このチャンクの先頭サンプルが「録画開始から何秒後か」を計算し、
-        // recordingStartSecs（= Plugin 側の mach_absolute_time を秒変換した値）
-        // に加算する。映像 PTS の原点（同一クロック）と揃うため A/V ズレゼロ。
+        // このチャンクの先頭サンプルの時刻 = 最初のサンプルの時刻 + 読んだ数 / sr。
+        // 映像のタイムスタンプと同じ時計（mach_absolute_time）なので直接比べられる。
         const double chunkHostTimeSecs =
-            recordingStartSecs + static_cast<double>(samplesRead) / sampleRate;
+            firstSampleSecs + static_cast<double>(samplesRead) / sampleRate;
         samplesRead += got;
 
         juce::AudioBuffer<float> chunk(buf.getArrayOfWritePointers(),
@@ -49,7 +48,7 @@ struct RecorderApp::AudioPumpThread : public juce::Thread {
   AudioReceiver &receiver;
   FFmpegMuxer &muxer;
   juce::CriticalSection &muxerLock;
-  double recordingStartSecs; // mach_absolute_time を秒変換した録画開始時刻
+  double firstSampleSecs; // 最初に読むサンプルの時刻（mach_absolute_time の秒）
   double sampleRate;
 };
 
@@ -62,6 +61,13 @@ void RecorderApp::initialise(const juce::String &commandLine) {
   // 起動引数 --port <n> をパース。
   // Plugin が空きポートを取得して渡すため、
   // VST3 と AU を同時にロードしてもポートが衝突しない。
+  // ログを ~/Library/Logs/DawCast/DawCastRecorder.log に書く。
+  // 録画アプリはプラグインから起動されるため、標準エラーはどこにも残らない。
+  fileLogger.reset(juce::FileLogger::createDefaultAppLogger(
+      "DawCast", "DawCastRecorder.log",
+      "DawCastRecorder " + getApplicationVersion(), 512 * 1024));
+  juce::Logger::setCurrentLogger(fileLogger.get());
+
   int ipcPort = 9527; // フォールバック
   {
     auto tokens = juce::StringArray::fromTokens(commandLine, " ", "\"");
@@ -84,8 +90,12 @@ void RecorderApp::initialise(const juce::String &commandLine) {
   screenRecorder->setFrameCallback([this](CMSampleBufferRef sampleBuffer,
                                           double ts) {
     CVPixelBufferRef pixbuf = CMSampleBufferGetImageBuffer(sampleBuffer);
-    if (!pixbuf)
+    if (!pixbuf) {
+      // 画面に変化がない（SCFrameStatusIdle）。前のフレームを複製して 60fps を保つ
+      juce::ScopedLock sl(muxerLock);
+      ffmpegMuxer->repeatLastVideoFrame(ts);
       return;
+    }
 
     CVPixelBufferLockBaseAddress(pixbuf, kCVPixelBufferLock_ReadOnly);
 
@@ -127,6 +137,9 @@ void RecorderApp::shutdown() {
 
   if (ipcServer)
     ipcServer->stop();
+
+  juce::Logger::setCurrentLogger(nullptr);
+  fileLogger.reset();
 }
 
 void RecorderApp::systemRequestedQuit() { quit(); }
@@ -181,6 +194,7 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
   const auto sampleRate = static_cast<double>(json["sampleRate"]);
   const juce::String modeStr = json["captureMode"].toString(); // NOSONAR - used across multiple branches
   const auto useProRes = static_cast<bool>(json["useProRes"]);
+  const auto pcmAudio = static_cast<bool>(json["pcmAudio"]);
 
   ScreenRecorder::CaptureMode mode = ScreenRecorder::CaptureMode::EntireDisplay;
   ScreenRecorder::ApplicationTarget appTarget;
@@ -232,7 +246,8 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
     outputManager->setOutputDirectory(juce::File(outputPath));
 
   // ── 出力ファイルパスを確定 ─────────────────────────────────────
-  currentOutputFile = outputManager->generateOutputFile(useProRes);
+  // PCM は mp4 に入れられないので .mov にする
+  currentOutputFile = outputManager->generateOutputFile(useProRes || pcmAudio);
 
   // ── FFmpegMuxer を開く ─────────────────────────────────────────
   {
@@ -244,6 +259,7 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
     muxSettings.height = kOutputHeight;
     muxSettings.fps = kOutputFps;
     muxSettings.useProRes = useProRes;
+    muxSettings.pcmAudio = pcmAudio;
 
     juce::ScopedLock sl(muxerLock);
     if (!ffmpegMuxer->open(muxSettings)) {
@@ -263,12 +279,10 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
   }
 
   // ── 音声ポンプスレッド起動 ─────────────────────────────────────
-  // 録画開始時刻（mach_absolute_time を秒変換）を取得して渡す。
-  // Plugin 側が setRecordingStart() を呼んだ後でないと 0.0 になるが、
-  // 0.0 の場合は FFmpegMuxer 側で firstTs から相対時刻にフォールバックする。
-  const double recStartSecs = audioReceiver->recordingStartSecs();
+  // 最初に読むサンプルの時刻（open() した時刻）を渡す。
+  const double firstSampleSecs = audioReceiver->firstSampleHostSecs();
   audioPump = std::make_unique<AudioPumpThread>(
-      *audioReceiver, *ffmpegMuxer, muxerLock, recStartSecs, sampleRate);
+      *audioReceiver, *ffmpegMuxer, muxerLock, firstSampleSecs, sampleRate);
   audioPump->startThread();
 
   // ── ScreenRecorder 起動 ────────────────────────────────────────

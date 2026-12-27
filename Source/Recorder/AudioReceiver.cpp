@@ -17,7 +17,21 @@ struct AudioReceiver::Impl {
 
   // 各プロセスローカルの readPos。shm には書き込まない。
   int readPos = 0;
+
+  // open() した時刻（= 最初に読むサンプルの時刻）。mach_absolute_time の秒。
+  double openHostSecs = 0.0;
 };
+
+/** mach_absolute_time() の今の値を秒にする。
+ *  SCK の CMSampleBufferGetPresentationTimeStamp と同じ時計。 */
+static double hostTimeNowSecs() noexcept {
+  static mach_timebase_info_data_t tbInfo{0, 0};
+  if (tbInfo.denom == 0)
+    mach_timebase_info(&tbInfo);
+  const double nanos =
+      static_cast<double>(mach_absolute_time()) * tbInfo.numer / tbInfo.denom;
+  return nanos * 1e-9;
+}
 
 // ─── コンストラクタ / デストラクタ ─────────────────────────────────────────
 
@@ -53,6 +67,7 @@ bool AudioReceiver::open(const juce::String & /*shmName*/) {
 
   // 現在の writePos から読み始める（接続前のデータはスキップ）
   impl->readPos = impl->layout->writePos.load();
+  impl->openHostSecs = hostTimeNowSecs();
 
   juce::Logger::writeToLog("AudioReceiver: shared memory opened, readPos=" +
                            juce::String(impl->readPos));
@@ -70,6 +85,7 @@ void AudioReceiver::close() {
   }
   impl->layout = nullptr;
   impl->readPos = 0;
+  impl->openHostSecs = 0.0;
 }
 
 // ─── read ──────────────────────────────────────────────────────────────────
@@ -101,23 +117,6 @@ int AudioReceiver::read(juce::AudioBuffer<float> &dest, int numSamples) {
   return toRead;
 }
 
-double AudioReceiver::recordingStartSecs() const noexcept {
-  const auto *layout = impl->layout;
-  if (layout == nullptr)
-    return 0.0;
-
-  const uint64_t ticks =
-      layout->recordingStartMachTime.load();
-  if (ticks == 0)
-    return 0.0;
-
-  // mach_absolute_time ティックを秒に変換。
-  // SCKの CMSampleBufferGetPresentationTimeStamp
-  // も同じ変換を内部で行っているため 直接比較できる。
-  static mach_timebase_info_data_t tbInfo{0, 0};
-  if (tbInfo.denom == 0)
-    mach_timebase_info(&tbInfo);
-
-  const double nanos = static_cast<double>(ticks) * tbInfo.numer / tbInfo.denom;
-  return nanos * 1e-9;
+double AudioReceiver::firstSampleHostSecs() const noexcept {
+  return impl->openHostSecs;
 }

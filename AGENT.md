@@ -15,7 +15,7 @@ GPU（Metal）を前提とした設計のため Intel Mac は非対応。
 - **言語**: C++
 - **フレームワーク**: JUCE（VST プラグイン + 録画アプリ両方）
 - **ビルドシステム**: CMake
-- **動画エンコード**: FFmpeg（VideoToolbox H.264 / ProRes、組み込み AAC）。必要な機能だけを静的ライブラリとして自前でビルドしてリンクする（`cmake/build_ffmpeg.sh`）
+- **動画エンコード**: FFmpeg（VideoToolbox H.264 / ProRes、AudioToolbox の AAC、PCM 24-bit）。必要な機能だけを静的ライブラリとして自前でビルドしてリンクする（`cmake/build_ffmpeg.sh`）
 - **GPU**: Metal（Apple Silicon 内蔵 GPU）
 - **画面キャプチャ**: ScreenCaptureKit（macOS 12.3+）
 - **ハードウェアエンコード**: VideoToolbox（Apple Silicon Media Engine）
@@ -165,9 +165,8 @@ Audio: 48kHz
 
 ### 音声コーデック
 
-- AAC（libfdk_aac）: SNS 向け標準
-- WAV（PCM）: 完全無劣化で中間保存
-- MP3（libmp3lame）: 互換性重視の場合
+- AAC 320 kbps（`aac_at` = macOS の AudioToolbox）: 標準。SNS に上げる前に編集アプリで再圧縮されるため、高めにしている
+- PCM 24-bit（`pcm_s24le`、.mov）: 無圧縮。プラグインの「Audio」で選ぶ
 
 ## 録画アプリの起動方法
 
@@ -212,7 +211,7 @@ cmake --build build --config Release
 
 初回の configure で、`cmake/build_ffmpeg.sh` が FFmpeg のソースをダウンロードし、静的ライブラリとして `third_party/ffmpeg` にビルドする（数分かかる。git には入れない）。2 回目以降は、スクリプトが変わらない限り何もしない。Homebrew の ffmpeg は使わない。
 
-- 有効にしているのは `FFmpegMuxer.cpp` で使う機能だけ（エンコーダ: `h264_videotoolbox` / `prores_videotoolbox` / `prores_ks` / `aac`、muxer: mp4 / mov）。新しいエンコーダやフォーマットを使うときは、スクリプトの `--enable-encoder` などに追加する。
+- 有効にしているのは `FFmpegMuxer.cpp` で使う機能だけ（エンコーダ: `h264_videotoolbox` / `prores_videotoolbox` / `prores_ks` / `aac_at` / `aac` / `pcm_s24le`、muxer: mp4 / mov）。新しいエンコーダやフォーマットを使うときは、スクリプトの `--enable-encoder` などに追加する。
 - GPL の部品（libx264 など）は入れない。FFmpeg のライセンスは LGPL 2.1 以降のまま。
 - 録画アプリは macOS のシステムライブラリ以外に依存しない。Release ワークフローが `otool -L` で確認する。
 
@@ -341,6 +340,7 @@ cmake --build build --config Release
   - `open()` — `shm_open(O_RDONLY)` + `mmap(PROT_READ)` で読み取り専用マップ
   - `read()` — ローカル readPos を進めながら `samples[][]` を読み出す
   - `open()` 時点の writePos から読み始める（録画開始前のデータをスキップ）
+  - `firstSampleHostSecs()` — 最初に読むサンプルの時刻 = `open()` した時刻（mach_absolute_time の秒）。音声 PTS の起点に使う。プラグインが共有メモリに書く `recordingStartMachTime` は使わない（`open()` までの音は読み飛ばすので、起点にすると音の時刻が早くなる。範囲指定モードでは数秒）
   - `close()` — `munmap` + `close`（unlink しない、プラグインが管理）
 
 - **共有メモリ名**: `"dawcast_audio_shm"` (`DawCastShm::kName`)
@@ -350,6 +350,9 @@ cmake --build build --config Release
 
 - `Source/Recorder/ScreenRecorder.mm` — `SCShareableContent` 取得 → `SCStream` 起動実装済み
 - `DawCastStreamOutput`（`SCStreamOutput` デリゲート）で `CMSampleBuffer` を受け取り `FrameCallback` に流す
+  - 受け取りは直列キュー（並列キューだと処理の順が入れ替わり、PTS が戻ったフレームが捨てられる）。`queueDepth = 6`
+  - `SCFrameStatusIdle`（画面に変化なし）のフレームは画素が付いていないことがある。その場合は `FFmpegMuxer::repeatLastVideoFrame()` で前のフレームを複製する
+  - 色空間は sRGB に固定（`colorSpaceName`）。ファイルには BT.709 と書く
 - `DawCastStreamDelegate`（`SCStreamDelegate`）でストリームエラーを監視
 - 解像度・FPS は `SCStreamConfiguration` で設定（デフォルト: ディスプレイ物理解像度 / 60fps）
 - `ScreenRecorder.mm` は `-fobjc-arc` で ARC 有効（CMakeLists.txt で per-file 設定済み）
@@ -401,17 +404,18 @@ cmake --build build --config Release
 - `Source/Recorder/FFmpegMuxer.cpp` — `open()` / `writeVideoFrame()` / `writeAudioSamples()` / `close()` を実装済み
 - **ビデオ**:
   - 入力: BGRA（ScreenCaptureKit の `CVPixelBuffer` と一致）
-  - `sws_scale` で BGRA → yuv420p（H.264）または yuv422p10le（ProRes）に変換
+  - `sws_scale` で BGRA → yuv420p（H.264）、uyvy422（`prores_videotoolbox`）または yuv422p10le（`prores_ks`）に変換。係数は BT.709 / limited range。ファイルにも BT.709 / tv range と書く
+  - **60fps 固定で書き出す**。前のフレームとの間が空いたら（SCK は画面に変化がないとフレームを送らないことがある）、前のフレームを複製して埋める。停止時は、映像を音の終わりまで延ばす。同じ枠に 2 枚来たら後のほうを捨てる
   - H.264 エンコーダ: `h264_videotoolbox`（VideoToolbox HW）。`libx264`（SW）へのフォールバックがコードにあるが、GPL のため FFmpeg に含めていない
   - ProRes エンコーダ: `prores_videotoolbox`（HW）→ `prores_ks`（SW）の順でフォールバック
 - **オーディオ**:
   - 入力: `juce::AudioBuffer<float>`（float planar、JUCE の `processBlock` 形式）
-  - `swr_convert` で float planar → AAC エンコーダのサンプルフォーマットに変換
+  - `swr_convert` で float planar → エンコーダのサンプルフォーマット（`aac_at` は s16、`pcm_s24le` は s32）に変換。整数になるので、0 dBFS を超えた分はここで切れる（音量は変えない）
   - `AVAudioFifo` でサイズ可変入力を frame_size（1024 samples）単位に整列
-  - エンコーダ: 組み込み `aac`（コードは先に `libfdk_aac` を探すが、配布できないライセンスのため FFmpeg に含めていない）
-  - ビットレート: 192 kbps
-- **同期**: PTS はフレーム/サンプル単位でインクリメント（`timestampSeconds` は今後 TODO #10 で A/V 同期に利用）
-- **`close()`**: FIFO に残った音声を最終フレームとしてフラッシュ → エンコーダドレイン → `av_write_trailer`
+  - エンコーダ: AAC は `aac_at`（320 kbps）→ 内蔵 `aac` の順。内蔵 `aac` は指定より大幅に低いビットレートで出る（320k を指定して 140k 程度）。PCM を選んだときは `pcm_s24le`（.mov）
+- **同期**: 映像の PTS は SCK のタイムスタンプ（mach_absolute_time）を 1/60 秒に丸めたもの。音声の PTS は、FIFO の先頭のサンプルの時刻と映像の最初のフレームの時刻の差から一度だけ決め、以降はサンプル数を足す。映像の最初のフレームより前の音は捨てる
+- **`close()`**: 映像を音の終わりまで複製 → FIFO に残った音声を最終フレームとしてフラッシュ → エンコーダドレイン → `av_write_trailer` → 内訳をログに書く
+- **ログ**: `~/Library/Logs/DawCast/DawCastRecorder.log`。録画ごとに、届いたフレーム数、変化なしの通知、複製で埋めた数、`writeVideoFrame` の処理時間、音のエンコーダ、エンコード前のピークと 0 dBFS を超えたサンプル数を書く
 - FFmpeg は静的ライブラリ（`libavformat.a` など）としてリンクする（「ビルド手順」を参照）
 
 ### 優先度 中
@@ -446,7 +450,7 @@ IPC "stop" → stopCapture()
 - ScreenCaptureKit キャプチャスレッド → `frameCallback` → `FFmpegMuxer::writeVideoFrame()`
 - `muxerLock`（`juce::CriticalSection`）で音声ポンプとフレーム callback の競合を排除
 
-**出力設定**: H.264 / 1920×1080 / 60fps / AAC 192kbps（ScreenRecorder に同じ解像度を渡すことで sws_scale の入出力サイズを一致させる）
+**出力設定**: H.264 または ProRes 422 HQ / 1920×1080（4K も選べる。範囲指定モードでは選んだ範囲の画素数）/ 60fps 固定 / AAC 320 kbps または PCM 24-bit。拡張子は H.264 + AAC なら .mp4、ProRes か PCM を選ぶと .mov
 
 #### 8. ✅ パッケージング（実装済み）
 

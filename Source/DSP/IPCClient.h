@@ -32,7 +32,8 @@ public:
     int regionWidth = 0;
     int regionHeight = 0; // Region モード用
     juce::String outputPath; // 出力ディレクトリ（空 = Recorder デフォルト使用）
-    bool useProRes = false; // false = H.264/AAC MP4, true = ProRes MOV
+    bool useProRes = false; // false = H.264, true = ProRes（.mov）
+    bool pcmAudio = false;  // false = AAC 320 kbps, true = PCM 24-bit（.mov）
     int outputWidth = 0;    // 0 = Recorder デフォルト (1920)
     int outputHeight = 0;   // 0 = Recorder デフォルト (1080)
   };

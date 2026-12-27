@@ -12,8 +12,11 @@
 #   録画アプリは macOS のシステムライブラリ以外に依存しなくなる。
 #
 # 有効にするもの（Source/Recorder/FFmpegMuxer.cpp で使うものだけ）:
-#   エンコーダ: h264_videotoolbox, prores_videotoolbox, prores_ks, aac
+#   エンコーダ: h264_videotoolbox, prores_videotoolbox, prores_ks,
+#               aac_at（macOS の AudioToolbox の AAC）, aac（aac_at の予備）, pcm_s24le
 #   muxer: mp4, mov / protocol: file / ライブラリ: swscale, swresample
+#   AAC は aac_at を使う。FFmpeg 内蔵の aac は、指定したビットレートより
+#   大幅に低く出る（320k を指定して 140k 程度）。
 #   GPL の部品（libx264 など）は含めない。ライセンスは LGPL 2.1 以降のまま。
 #
 # CMakeLists.txt が configure のたびに呼ぶ。同じ版・同じ設定でビルド済みなら
@@ -48,8 +51,9 @@ CONFIGURE_FLAGS=(
     # zlib / iconv / SecureTransport などを勝手に拾わないようにする
     --disable-autodetect
     --enable-videotoolbox
+    --enable-audiotoolbox
     --disable-everything
-    --enable-encoder=h264_videotoolbox,prores_videotoolbox,prores_ks,aac
+    --enable-encoder=h264_videotoolbox,prores_videotoolbox,prores_ks,aac_at,aac,pcm_s24le
     --enable-muxer=mp4,mov
     --enable-protocol=file
 )
@@ -88,7 +92,7 @@ rm -rf "$PREFIX"
 )
 
 # 必要なエンコーダが揃っているか確認（configure の依存関係で落ちていないか）
-for ENCODER in h264_videotoolbox prores_videotoolbox prores_ks aac; do
+for ENCODER in h264_videotoolbox prores_videotoolbox prores_ks aac_at aac pcm_s24le; do
     if ! grep -q "ff_${ENCODER}_encoder" "$SRC_DIR/libavcodec/codec_list.c"; then
         echo "[build_ffmpeg] ERROR: encoder '${ENCODER}' was not enabled" >&2
         exit 1

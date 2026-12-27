@@ -1,5 +1,7 @@
 #include "FFmpegMuxer.h"
+#include <algorithm>
 #include <array>
+#include <cmath>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -25,6 +27,7 @@ struct FFmpegMuxer::Impl {
   int swsSrcWidth = 0; // swsCtx 生成時の入力寸法（変わったら再生成）
   int swsSrcHeight = 0;
   int64_t videoFrameIdx = 0;
+  int64_t lastVideoPts = -1; // 最後にエンコーダへ送った映像の PTS（1/fps 単位）
 
   // 音声・映像共通の時刻原点（秒）。
   // 映像・音声のどちらかが先に到着した方を原点とする。
@@ -47,32 +50,68 @@ struct FFmpegMuxer::Impl {
   bool opened = false;
   bool headerWritten = false;
 
+  // 録画の内訳。close() でログに書く。コマ落ちの原因の切り分けに使う。
+  struct Stats {
+    int64_t newFrames = 0;   // 画素付きで届き、エンコードしたフレーム
+    int64_t idleNotices = 0; // 「画面に変化なし」の通知（画素なし）
+    int64_t idleRepeats = 0; // 上の通知を受けて複製したフレーム
+    int64_t gapRepeats = 0;  // 何も届かなかった枠を、次のフレームの前に複製で埋めた数
+    int64_t tailRepeats = 0; // 停止時、音の終わりまで複製した数
+    int64_t lateFrames = 0;  // 前のフレームと同じ枠に来たため捨てたフレーム
+    int64_t maxGapSlots = 0; // 何も届かなかった枠が続いた最大数
+    int64_t skippedSlots = 0; // 空きが長すぎて埋めなかった枠
+    double maxWriteMs = 0.0;  // writeVideoFrame 1 回の最大処理時間
+    double totalWriteMs = 0.0;
+    float inputPeak = 0.0f;  // エンコード前の音のピーク（1.0 = 0 dBFS）
+    int64_t inputOvers = 0;  // エンコード前に 0 dBFS を超えたサンプル数
+  } stats;
+
   void flushRemainingAudioFifo();
+  int64_t ptsFor(double timestampSeconds) const;
+  void sendVideoFrame(int64_t pts);
+  int64_t repeatVideoUpTo(int64_t pts);
+  void logStats() const;
 };
 
 // ─── helpers
 // ──────────────────────────────────────────────────────────────────
 
 /** エンコーダにフレームを送り、出てきた AVPacket を全部書き出す。
- *  frame == nullptr でフラッシュ（ドレイン）になる。 */
-static void drainEncoder(AVCodecContext *ctx, const AVStream *stream,
+ *  frame == nullptr でフラッシュ（ドレイン）になる。
+ *  エンコーダに渡せなかったとき（フレームを捨てたとき）は false を返す。 */
+static bool drainEncoder(AVCodecContext *ctx, const AVStream *stream,
                          AVFormatContext *fmt, const AVFrame *frame) {
   if (!ctx || !stream || !fmt)
-    return;
-  if (avcodec_send_frame(ctx, frame) < 0)
-    return;
+    return false;
+  const int sendResult = avcodec_send_frame(ctx, frame);
+  if (sendResult < 0) {
+    std::array<char, AV_ERROR_MAX_STRING_SIZE> err{};
+    av_strerror(sendResult, err.data(), err.size());
+    juce::Logger::writeToLog(
+        "FFmpegMuxer: avcodec_send_frame failed (" +
+        juce::String(ctx->codec ? ctx->codec->name : "?") + ", " +
+        juce::String(frame ? "frame" : "flush") + "): " +
+        juce::String(err.data()));
+    return false;
+  }
 
   AVPacket *pkt = av_packet_alloc();
   if (!pkt)
-    return;
+    return true;
 
   while (avcodec_receive_packet(ctx, pkt) == 0) {
+    // 映像は fps 固定なので、パケットの長さは常に 1 コマ。
+    // エンコーダが 0 のまま返すと、最後のコマの長さが 0 で書かれ、
+    // ファイル上の映像が 1 コマ分短くなる。
+    if (ctx->codec_type == AVMEDIA_TYPE_VIDEO && pkt->duration <= 0)
+      pkt->duration = 1;
     av_packet_rescale_ts(pkt, ctx->time_base, stream->time_base);
     pkt->stream_index = stream->index;
     av_interleaved_write_frame(fmt, pkt);
     av_packet_unref(pkt);
   }
   av_packet_free(&pkt);
+  return true;
 }
 
 /** close() 時に FIFO に残った音声サンプルをエンコードして書き出す。*/
@@ -83,9 +122,12 @@ void FFmpegMuxer::Impl::flushRemainingAudioFifo() {
   if (remaining <= 0)
     return;
 
+  // PCM（可変長）や最後だけ短くできるエンコーダには、残りをそのまま渡す。
+  // それ以外は frameSize に足りない分を無音で埋める。
   const bool canSmall =
-      (audioCtx->codec->capabilities & AV_CODEC_CAP_SMALL_LAST_FRAME) != 0;
-  const int toEncode = canSmall ? remaining : frameSize;
+      (audioCtx->codec->capabilities &
+       (AV_CODEC_CAP_SMALL_LAST_FRAME | AV_CODEC_CAP_VARIABLE_FRAME_SIZE)) != 0;
+  const int toEncode = canSmall ? std::min(remaining, frameSize) : frameSize;
 
   av_frame_unref(audioFrame);
   audioFrame->nb_samples = toEncode;
@@ -97,11 +139,77 @@ void FFmpegMuxer::Impl::flushRemainingAudioFifo() {
   std::array<void *, AV_NUM_DATA_POINTERS> planes;
   for (int i = 0; i < AV_NUM_DATA_POINTERS; ++i)
     planes[static_cast<size_t>(i)] = audioFrame->data[i];
-  av_audio_fifo_read(audioFifo, planes.data(), remaining);
+  const int got = av_audio_fifo_read(audioFifo, planes.data(), toEncode);
+  if (got < toEncode)
+    av_samples_set_silence(audioFrame->data, got, toEncode - got,
+                           audioCtx->ch_layout.nb_channels,
+                           audioCtx->sample_fmt);
 
-  audioFrame->pts = audioPts;
+  audioFrame->pts = audioStartSamples + audioPts; // ループ側と同じ起点
   audioPts += toEncode;
   drainEncoder(audioCtx, audioStream, fmtCtx, audioFrame);
+}
+
+/** firstTs を 0 とした時刻を、1/fps 単位の PTS（四捨五入）に直す。 */
+int64_t FFmpegMuxer::Impl::ptsFor(double timestampSeconds) const {
+  return static_cast<int64_t>(
+      std::llround((timestampSeconds - firstTs) * settings.fps));
+}
+
+/** videoFrame（直近のフレームの画素が入っている）を pts でエンコーダに送る。 */
+void FFmpegMuxer::Impl::sendVideoFrame(int64_t pts) {
+  videoFrame->pts = pts;
+  videoFrame->duration = 1;
+  drainEncoder(videoCtx, videoStream, fmtCtx, videoFrame);
+  lastVideoPts = pts;
+}
+
+/** lastVideoPts の次から pts まで、直近のフレームを複製して送る。
+ *  送った数を返す。空きが長すぎる（ディスプレイのスリープなど）ときは、
+ *  一度に大量のエンコードでキャプチャを止めないよう、埋めずに飛ばす。 */
+int64_t FFmpegMuxer::Impl::repeatVideoUpTo(int64_t pts) {
+  if (lastVideoPts < 0 || pts <= lastVideoPts)
+    return 0;
+  const int64_t slots = pts - lastVideoPts;
+  const int64_t maxSlots = static_cast<int64_t>(settings.fps) * 10;
+  if (slots > maxSlots) {
+    stats.skippedSlots += slots;
+    juce::Logger::writeToLog("FFmpegMuxer: " + juce::String(slots) +
+                             " empty video slots not filled (too long)");
+    lastVideoPts = pts;
+    return 0;
+  }
+  for (int64_t p = lastVideoPts + 1; p <= pts; ++p)
+    sendVideoFrame(p);
+  return slots;
+}
+
+void FFmpegMuxer::Impl::logStats() const {
+  const int64_t written = lastVideoPts + 1;
+  const double avgWriteMs =
+      stats.newFrames > 0 ? stats.totalWriteMs / static_cast<double>(stats.newFrames)
+                          : 0.0;
+  const double peakDb = stats.inputPeak > 0.0f
+                            ? 20.0 * std::log10(static_cast<double>(stats.inputPeak))
+                            : -144.0;
+  juce::Logger::writeToLog(
+      "FFmpegMuxer: video slots=" + juce::String(written) +
+      " new=" + juce::String(stats.newFrames) +
+      " idleNotices=" + juce::String(stats.idleNotices) +
+      " idleRepeats=" + juce::String(stats.idleRepeats) +
+      " gapRepeats=" + juce::String(stats.gapRepeats) +
+      " tailRepeats=" + juce::String(stats.tailRepeats) +
+      " late=" + juce::String(stats.lateFrames) +
+      " maxGap=" + juce::String(stats.maxGapSlots) +
+      " skipped=" + juce::String(stats.skippedSlots) +
+      " writeMs(avg/max)=" + juce::String(avgWriteMs, 2) + "/" +
+      juce::String(stats.maxWriteMs, 2));
+  juce::Logger::writeToLog(
+      "FFmpegMuxer: audio codec=" +
+      juce::String(audioCtx && audioCtx->codec ? audioCtx->codec->name : "?") +
+      " bitrate=" + juce::String(audioCtx ? audioCtx->bit_rate : 0) +
+      " inputPeak=" + juce::String(peakDb, 2) + " dBFS" +
+      " inputOvers=" + juce::String(stats.inputOvers));
 }
 
 // ─── FFmpegMuxer ─────────────────────────────────────────────────────────────
@@ -170,6 +278,14 @@ bool FFmpegMuxer::open(const Settings &settings) {
       av_opt_set(vc->priv_data, "realtime", "1", 0); // VT: リアルタイムモード
     }
 
+    // 色の情報をファイルに書く（BT.709、limited range）。書かないと、
+    // 読み込むアプリによって色の解釈が変わることがある。
+    // swscale の変換係数も BT.709 にそろえる（writeVideoFrame）。
+    vc->color_range = AVCOL_RANGE_MPEG;
+    vc->colorspace = AVCOL_SPC_BT709;
+    vc->color_primaries = AVCOL_PRI_BT709;
+    vc->color_trc = AVCOL_TRC_BT709;
+
     if (fmt->oformat->flags & AVFMT_GLOBALHEADER)
       vc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 
@@ -204,10 +320,18 @@ bool FFmpegMuxer::open(const Settings &settings) {
 
   // ── audio stream ──────────────────────────────────────────────
   {
-    // libfdk_aac (高品質) → 組み込み aac の順で試す
-    const AVCodec *acodec = avcodec_find_encoder_by_name("libfdk_aac");
-    if (!acodec)
-      acodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    // PCM: pcm_s24le（.mov）。
+    // AAC: macOS の AudioToolbox の aac_at → FFmpeg 内蔵の aac の順で試す。
+    // 内蔵の aac は、指定したビットレートより大幅に低く出る
+    // （320k を指定して 140k 程度、192k で 125k 程度だった）。
+    const AVCodec *acodec = nullptr;
+    if (settings.pcmAudio) {
+      acodec = avcodec_find_encoder(AV_CODEC_ID_PCM_S24LE);
+    } else {
+      acodec = avcodec_find_encoder_by_name("aac_at");
+      if (!acodec)
+        acodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    }
     if (!acodec) {
       close();
       return false;
@@ -238,7 +362,8 @@ bool FFmpegMuxer::open(const Settings &settings) {
         ac->sample_fmt = AV_SAMPLE_FMT_FLTP;
     }
     ac->sample_rate = static_cast<int>(settings.sampleRate);
-    ac->bit_rate = 192000;
+    if (!settings.pcmAudio)
+      ac->bit_rate = 320000;
     ac->time_base = {1, ac->sample_rate};
     av_channel_layout_default(&ac->ch_layout, settings.numChannels);
 
@@ -312,8 +437,16 @@ bool FFmpegMuxer::open(const Settings &settings) {
   impl->opened = true;
   impl->headerWritten = true;
   impl->videoFrameIdx = 0;
+  impl->lastVideoPts = -1;
+  impl->stats = {};
   impl->firstTs = -1.0;
   impl->audioPts = 0;
+  juce::Logger::writeToLog(
+      "FFmpegMuxer: opened " + settings.outputFile.getFileName() + " (" +
+      juce::String(settings.width) + "x" + juce::String(settings.height) +
+      " @" + juce::String(settings.fps) + "fps, video=" +
+      juce::String(impl->videoCtx->codec->name) + ", audio=" +
+      juce::String(impl->audioCtx->codec->name) + ")");
   return true;
 }
 
@@ -322,6 +455,21 @@ void FFmpegMuxer::close() {
     return;
 
   if (impl->opened) {
+    // 映像を音の終わりまで延ばす（最後のフレームを複製）。
+    // 映像のほうが短いと、編集アプリで末尾の長さがずれる。
+    if (impl->audioStartAligned && impl->audioCtx && impl->audioFifo &&
+        impl->lastVideoPts >= 0) {
+      const int64_t audioEndSamples = impl->audioStartSamples +
+                                      impl->audioPts +
+                                      av_audio_fifo_size(impl->audioFifo);
+      const int64_t endSlot =
+          static_cast<int64_t>(std::llround(
+              static_cast<double>(audioEndSamples) * impl->settings.fps /
+              impl->audioCtx->sample_rate)) -
+          1;
+      impl->stats.tailRepeats += impl->repeatVideoUpTo(endSlot);
+    }
+
     // 残留音声データをフラッシュ
     if (impl->audioFifo && impl->audioCtx && impl->audioFrame)
       impl->flushRemainingAudioFifo();
@@ -332,6 +480,8 @@ void FFmpegMuxer::close() {
 
     if (impl->headerWritten)
       av_write_trailer(impl->fmtCtx);
+
+    impl->logStats();
   }
 
   // ── リソース解放 ──────────────────────────────────────────────
@@ -371,6 +521,7 @@ void FFmpegMuxer::close() {
   impl->videoStream = nullptr;
   impl->audioStream = nullptr;
   impl->videoFrameIdx = 0;
+  impl->lastVideoPts = -1;
   impl->firstTs = -1.0;
   impl->audioPts = 0;
   impl->audioStartSamples = 0;
@@ -388,6 +539,34 @@ void FFmpegMuxer::writeVideoFrame(const uint8_t *pixelData, int stride,
   if (srcWidth <= 0 || srcHeight <= 0)
     return;
 
+  const double startMs = juce::Time::getMillisecondCounterHiRes();
+
+  // 実タイムスタンプ（CMSampleBufferGetPresentationTimeStamp）を使って PTS
+  // を計算。 フレームカウンタ（++）では SCK の可変間隔配信による誤差が蓄積し
+  // A/V ズレが起きる。
+  // firstTs は必ず「映像の最初のフレーム」で決定する。
+  // そうしないとトラック先頭の映像 PTS が 0 より大きなり、
+  // プレイヤーがその間を黒画面で埋めてしまう。
+  if (impl->firstTs < 0.0)
+    impl->firstTs = timestampSeconds;
+
+  const int64_t pts = impl->ptsFor(timestampSeconds);
+  if (pts <= impl->lastVideoPts) {
+    // 前のフレームと同じ枠（PTS は増え続けないとエンコーダが受け付けない）
+    ++impl->stats.lateFrames;
+    return;
+  }
+
+  // 前のフレームとの間の枠を、前のフレームの複製で埋める。
+  // ScreenCaptureKit は画面に変化がないとフレームを送らないことがあり、
+  // そのままだと可変フレームレートになる（編集アプリで扱いにくい）。
+  // videoFrame にはまだ前のフレームの画素が入っているので、先に送る。
+  if (impl->lastVideoPts >= 0) {
+    const int64_t gap = pts - impl->lastVideoPts - 1;
+    impl->stats.maxGapSlots = std::max(impl->stats.maxGapSlots, gap);
+    impl->stats.gapRepeats += impl->repeatVideoUpTo(pts - 1);
+  }
+
   // 初回 or キャプチャ寸法が変わったときに swscale コンテキストを作る。
   // エンコーダ出力寸法（settings.width/height）は一定。
   // キャプチャ == 出力 なら 1:1 コピー、それ以外は BICUBIC リサイズ。
@@ -403,6 +582,11 @@ void FFmpegMuxer::writeVideoFrame(const uint8_t *pixelData, int stride,
                                   nullptr, nullptr);
     if (!impl->swsCtx)
       return;
+    // RGB（full range）→ YUV の係数を BT.709 / limited range にする
+    // （既定は BT.601 で、BT.709 のタグと合わない）。
+    sws_setColorspaceDetails(impl->swsCtx, sws_getCoefficients(SWS_CS_DEFAULT),
+                             1, sws_getCoefficients(SWS_CS_ITU709), 0, 0,
+                             1 << 16, 1 << 16);
     impl->swsSrcWidth = srcWidth;
     impl->swsSrcHeight = srcHeight;
   }
@@ -417,21 +601,22 @@ void FFmpegMuxer::writeVideoFrame(const uint8_t *pixelData, int stride,
   sws_scale(impl->swsCtx, srcData.data(), srcLinesize.data(), 0, srcHeight,
             impl->videoFrame->data, impl->videoFrame->linesize);
 
-  // 実タイムスタンプ（CMSampleBufferGetPresentationTimeStamp）を使って PTS
-  // を計算。 フレームカウンタ（++）では SCK の可変間隔配信による誤差が蓄積し
-  // A/V ズレが起きる。
-  // firstTs は必ず「映像の最初のフレーム」で決定する。
-  // そうしないとトラック先頭の映像 PTS が 0 より大きなり、
-  // プレイヤーがその間を黒画面で埋めてしまう。
-  if (impl->firstTs < 0.0)
-    impl->firstTs = timestampSeconds;
+  impl->sendVideoFrame(pts);
+  ++impl->stats.newFrames;
 
-  const double relativeTs = timestampSeconds - impl->firstTs;
-  impl->videoFrame->pts =
-      static_cast<int64_t>(std::round(relativeTs * impl->settings.fps));
+  const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - startMs;
+  impl->stats.totalWriteMs += elapsedMs;
+  impl->stats.maxWriteMs = std::max(impl->stats.maxWriteMs, elapsedMs);
+}
 
-  drainEncoder(impl->videoCtx, impl->videoStream, impl->fmtCtx,
-               impl->videoFrame);
+void FFmpegMuxer::repeatLastVideoFrame(double timestampSeconds) {
+  if (!impl->opened || !impl->videoCtx || !impl->videoFrame)
+    return;
+  ++impl->stats.idleNotices;
+  if (impl->firstTs < 0.0 || impl->lastVideoPts < 0)
+    return; // まだ画素付きのフレームが 1 枚も来ていない
+  impl->stats.idleRepeats +=
+      impl->repeatVideoUpTo(impl->ptsFor(timestampSeconds));
 }
 
 void FFmpegMuxer::writeAudioSamples(const juce::AudioBuffer<float> &buffer,
@@ -442,6 +627,18 @@ void FFmpegMuxer::writeAudioSamples(const juce::AudioBuffer<float> &buffer,
   const int numSamples = buffer.getNumSamples();
   const int numChannels =
       std::min(buffer.getNumChannels(), impl->settings.numChannels);
+
+  // エンコード前のピークと、0 dBFS を超えたサンプル数を記録する（ログ用）。
+  // 音量は変えない。
+  for (int ch = 0; ch < numChannels; ++ch) {
+    const float *src = buffer.getReadPointer(ch);
+    for (int i = 0; i < numSamples; ++i) {
+      const float a = std::abs(src[i]);
+      impl->stats.inputPeak = std::max(impl->stats.inputPeak, a);
+      if (a > 1.0f)
+        ++impl->stats.inputOvers;
+    }
+  }
 
   // float planar 入力ポインタ配列を作成
   std::array<const uint8_t *, 8> inPtrs = {}; // NOSONAR - uint8_t* required by swr_convert (FFmpeg C API)
@@ -470,28 +667,49 @@ void FFmpegMuxer::writeAudioSamples(const juce::AudioBuffer<float> &buffer,
       planes[static_cast<size_t>(i)] = tmp->data[i];
     av_audio_fifo_write(impl->audioFifo, planes.data(), tmp->nb_samples);
   }
+  const int tmpSamples = tmp->nb_samples;
   av_frame_free(&tmp);
 
   // 音声と映像の時刻原点を一度だけ揃える。
-  // - firstTs   : 必ず映像の最初のフレームで決定（writeVideoFrame でセット）
-  // - audioStartSamples : 最初の音声チャンク先頭が、firstTs を 0
-  // とした時に何サンプル目か pump 側が送る timestampSeconds
-  // は連続サンプルストリームの「先頭」を指すので、
-  // 一度オフセットを決めれば以降は audioPts（FIFO から emit
-  // したサンプル数）を加算するだけで 単調増加・等間隔の PTS
-  // になる（二重カウントを避ける）。
+  // - firstTs : 必ず映像の最初のフレームで決定（writeVideoFrame でセット）
+  // - audioStartSamples : FIFO の先頭のサンプルが、firstTs を 0 とした時に
+  //   何サンプル目か。一度決めれば、以降は audioPts（FIFO から取り出した
+  //   サンプル数）を足すだけで、単調増加・等間隔の PTS になる。
   //
   // 映像がまだ到着していない間は firstTs が未確定のため FIFO に溜めておくだけで
   // エンコードはしない。これによりトラック先頭の映像 PTS = 0 を保て、
-  // プレイヤーが冲頭に黒画面を挿入しない。
+  // プレイヤーが冒頭に黒画面を挿入しない。
   if (impl->firstTs < 0.0)
     return; // 映像の最初のフレームを待つ
   if (!impl->audioStartAligned) {
-    impl->audioStartSamples = static_cast<int64_t>(std::round(
-        (timestampSeconds - impl->firstTs) * impl->audioCtx->sample_rate));
-    if (impl->audioStartSamples < 0)
-      impl->audioStartSamples = 0; // 負の PTS は不可
+    // timestampSeconds はこのチャンクの先頭の時刻。FIFO にはその前に届いた
+    // サンプルも溜まっているので、FIFO の先頭の時刻はそれより早い。
+    // このチャンクの時刻をそのまま使うと、溜まっていた分（キャプチャの
+    // 立ち上がりにかかった時間）だけ音が映像より遅れる。
+    const int sampleRate = impl->audioCtx->sample_rate;
+    const int queued = av_audio_fifo_size(impl->audioFifo);
+    const double headTs =
+        timestampSeconds -
+        static_cast<double>(queued - tmpSamples) / sampleRate;
+    const auto headOffset = static_cast<int64_t>(
+        std::llround((headTs - impl->firstTs) * sampleRate));
+    if (headOffset >= 0) {
+      impl->audioStartSamples = headOffset;
+    } else {
+      // 映像の最初のフレームより前の音は捨てる（負の PTS は書けない）
+      const int drop =
+          static_cast<int>(std::min<int64_t>(-headOffset, queued));
+      av_audio_fifo_drain(impl->audioFifo, drop);
+      if (drop < -headOffset)
+        return; // まだ全部が映像より前。次のチャンクで続きを捨てる
+      impl->audioStartSamples = 0;
+    }
     impl->audioStartAligned = true;
+    juce::Logger::writeToLog(
+        "FFmpegMuxer: audio aligned, offset=" +
+        juce::String(headOffset) + " samples (" +
+        juce::String(static_cast<double>(headOffset) * 1000.0 / sampleRate, 1) +
+        " ms from first video frame)");
   }
 
   // FIFO に frame_size 分たまったらエンコード

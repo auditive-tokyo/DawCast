@@ -61,6 +61,10 @@ public:
   bool getUseProRes() const noexcept { return useProRes; }
   void setUseProRes(bool v) noexcept { useProRes = v; }
 
+  /** 音を PCM 24-bit（無圧縮、.mov）で書く。false = AAC 320 kbps */
+  bool getPcmAudio() const noexcept { return pcmAudio; }
+  void setPcmAudio(bool v) noexcept { pcmAudio = v; }
+
   /** 4K (3840x2160) 出力。false = HD (1920x1080) */
   bool getResolution4K() const noexcept { return resolution4K; }
   void setResolution4K(bool v) noexcept { resolution4K = v; }
@@ -80,6 +84,7 @@ private:
   juce::String outputPath;
   juce::String captureMode{"display"};
   bool useProRes{false};
+  bool pcmAudio{false};
   bool resolution4K{false};
 
   // ── Recorder 自動再起動用 Timer ───────────────────────────

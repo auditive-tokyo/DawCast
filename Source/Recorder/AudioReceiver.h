@@ -19,12 +19,16 @@ public:
   int read(juce::AudioBuffer<float> &dest, int numSamples);
 
   /**
-   * 録画開始時の mach_absolute_time を秒に変換して返す。
-   * Plugin 側が setRecordingStart() を呼んでいない場合は 0.0。
-   * 映像の CMSampleBuffer タイムスタンプ（= mach_absolute_time ベース）と
-   * 同一クロックなので、この値を音声 PTS の原点に使うと A/V ズレがゼロになる。
+   * 最初に read() で返すサンプルの時刻（mach_absolute_time を秒にしたもの）。
+   * open() は共有メモリの今の書き込み位置から読み始めるので、open() した時刻を使う
+   * （誤差はプラグインの 1 ブロック分以内）。
+   * 映像の CMSampleBuffer タイムスタンプと同じ時計なので、そのまま比べられる。
+   *
+   * プラグインが共有メモリに書く録画開始時刻（recordingStartMachTime）は使わない。
+   * open() までにプラグインが書いた音は読み飛ばすため、その時刻を起点にすると、
+   * 音の時刻が読み飛ばした分（範囲指定モードでは範囲を選ぶ数秒）だけ早くなる。
    */
-  double recordingStartSecs() const noexcept;
+  double firstSampleHostSecs() const noexcept;
 
 private:
   struct Impl;

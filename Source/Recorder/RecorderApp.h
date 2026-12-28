@@ -25,7 +25,7 @@ public:
   ~RecorderApp() override;
 
   const juce::String getApplicationName() override { return "DawCastRecorder"; }    // NOSONAR - must match JUCE base class signature
-  const juce::String getApplicationVersion() override { return "0.1.0"; }           // NOSONAR - must match JUCE base class signature
+  const juce::String getApplicationVersion() override { return DAWCAST_VERSION_STRING; }           // NOSONAR - must match JUCE base class signature
   bool moreThanOneInstanceAllowed() override { return false; }
 
   void initialise(const juce::String &commandLine) override;
@@ -58,6 +58,7 @@ private:
   std::unique_ptr<OutputManager> outputManager;
   std::unique_ptr<RegionSelectorWindow> regionSelector;
   std::unique_ptr<RecordingBorderWindow> recordingBorder;
+  std::unique_ptr<juce::FileLogger> fileLogger;
 
   // ─── 音声ポンプスレッド ───────────────────────────────────────
   struct AudioPumpThread;

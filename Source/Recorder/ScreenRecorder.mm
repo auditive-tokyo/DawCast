@@ -16,6 +16,9 @@ struct ScreenRecorder::Impl {
   SCStream *stream = nil;                  // ARC 管理
   DawCastStreamOutput *streamOutput = nil; // ARC 管理（stream と同寿命）
   DawCastStreamDelegate *streamDelegate = nil; // ARC 管理
+  // フレームを受け取る直列キュー。並列キューだと、フレームが届いた順と
+  // 処理の順が入れ替わることがある（PTS が戻ると、そのフレームは捨てられる）。
+  dispatch_queue_t sampleQueue = nil; // ARC 管理
 };
 
 // ─── SCStreamOutput デリゲート ─────────────────────────────────────
@@ -35,7 +38,9 @@ struct ScreenRecorder::Impl {
   // SCK は Blank / Suspended / Started
   // など有効画素がないフレームを配信することがある。 SCStreamFrameInfoStatus が
   // SCFrameStatusComplete(0) または SCFrameStatusIdle(1)
-  // のフレームのみエンコーダに渡す。
+  // のフレームのみコールバックに渡す。
+  // Idle は「画面に変化がない」という通知で、画素が付いていないことがある。
+  // その場合、コールバック側で前のフレームを複製する。
   NSNumber *statusNum = (__bridge NSNumber *)CMGetAttachment(
       sampleBuffer, (__bridge CFStringRef)SCStreamFrameInfoStatus, nil);
   if (statusNum != nil) {
@@ -102,8 +107,15 @@ bool ScreenRecorder::startRecording(CaptureMode mode, int fps, int width,
                                    return;
                                  }
 
+                                 // メインディスプレイを使う（captureDisplayPixelSize() と同じもの）
                                  SCDisplay *display =
                                      content.displays.firstObject;
+                                 for (SCDisplay *d in content.displays) {
+                                   if (d.displayID == CGMainDisplayID()) {
+                                     display = d;
+                                     break;
+                                   }
+                                 }
 
                                  // ─── SCContentFilter を mode に応じて構築
                                  // ─────────────────────────
@@ -183,9 +195,20 @@ bool ScreenRecorder::startRecording(CaptureMode mode, int fps, int width,
                                  config.height = (height > 0)
                                                      ? (size_t)height
                                                      : (size_t)(display.height * scale);
+                                 // 間隔をちょうど 1/fps にすると、画面の更新が少しでも
+                                 // 早く来たフレームを SCK が捨てる（60Hz の画面で 4〜5% 欠ける）。
+                                 // 1/fps の 9 割にして、更新ごとのフレームを取りこぼさないようにする。
+                                 // 120Hz の画面でも、受け取るのはおおむね 1 つおき。
+                                 const int frameRate = fps > 0 ? fps : 60;
                                  config.minimumFrameInterval =
-                                     CMTimeMake(1, fps > 0 ? fps : 60);
+                                     CMTimeMake(900, frameRate * 1000);
                                  config.pixelFormat = kCVPixelFormatType_32BGRA;
+                                 // 画素を sRGB にそろえる（ファイルには BT.709 と書く）。
+                                 // 既定はディスプレイの色空間（Display P3 など）。
+                                 config.colorSpaceName = kCGColorSpaceSRGB;
+                                 // 処理が一瞬遅れても SCK がフレームを捨てないよう、
+                                 // 受け取り待ちのフレームを多めに持てるようにする（既定 3、最大 8）。
+                                 config.queueDepth = 6;
                                  config.showsCursor = YES;
 
                                  // CustomRegion:
@@ -257,13 +280,20 @@ bool ScreenRecorder::startRecording(CaptureMode mode, int fps, int width,
                                                         configuration:config
                                                              delegate:delegate];
 
+                                 if (implPtr->sampleQueue == nil) {
+                                   dispatch_queue_attr_t attr =
+                                       dispatch_queue_attr_make_with_qos_class(
+                                           DISPATCH_QUEUE_SERIAL,
+                                           QOS_CLASS_USER_INTERACTIVE, 0);
+                                   implPtr->sampleQueue = dispatch_queue_create(
+                                       "com.auditive.dawcast.screen", attr);
+                                 }
+
                                  NSError *addErr = nil;
                                  BOOL added = [stream
                                         addStreamOutput:output
                                                    type:SCStreamOutputTypeScreen
-                                     sampleHandlerQueue:
-                                         dispatch_get_global_queue(
-                                             QOS_CLASS_USER_INTERACTIVE, 0)
+                                     sampleHandlerQueue:implPtr->sampleQueue
                                                   error:&addErr];
                                  if (!added || addErr != nil) {
                                    juce::Logger::writeToLog(
@@ -341,4 +371,14 @@ double ScreenRecorder::regionScreenScaleFactor() noexcept {
   return (screen != nil && screen.backingScaleFactor > 0.0)
              ? static_cast<double>(screen.backingScaleFactor)
              : 1.0;
+}
+
+bool ScreenRecorder::captureDisplayPixelSize(int &width, int &height) noexcept {
+  CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+  if (mode == nullptr)
+    return false;
+  width = static_cast<int>(CGDisplayModeGetPixelWidth(mode));
+  height = static_cast<int>(CGDisplayModeGetPixelHeight(mode));
+  CGDisplayModeRelease(mode);
+  return width > 0 && height > 0;
 }

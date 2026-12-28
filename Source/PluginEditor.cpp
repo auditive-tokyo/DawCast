@@ -116,14 +116,24 @@ DawCastEditor::DawCastEditor(DawCastProcessor &p)
   addAndMakeVisible(pathLabel);
 
   // ─── 出力フォーマット選択 ──────────────────────────────────
-  outputFormatBox.addItem("H.264 / AAC  (.mp4)", 1);
-  outputFormatBox.addItem("ProRes / AAC (.mov)", 2);
+  // 拡張子は、H.264 + AAC なら .mp4、ProRes か PCM を選ぶと .mov
+  outputFormatBox.addItem("Video: H.264", 1);
+  outputFormatBox.addItem("Video: ProRes 422 HQ  (.mov)", 2);
   outputFormatBox.setSelectedId(processorRef.getUseProRes() ? 2 : 1,
                                 juce::dontSendNotification);
   outputFormatBox.onChange = [this] {
     processorRef.setUseProRes(outputFormatBox.getSelectedId() == 2);
   };
   addAndMakeVisible(outputFormatBox);
+
+  audioFormatBox.addItem("Audio: AAC 320 kbps", 1);
+  audioFormatBox.addItem("Audio: PCM 24-bit, uncompressed  (.mov)", 2);
+  audioFormatBox.setSelectedId(processorRef.getPcmAudio() ? 2 : 1,
+                               juce::dontSendNotification);
+  audioFormatBox.onChange = [this] {
+    processorRef.setPcmAudio(audioFormatBox.getSelectedId() == 2);
+  };
+  addAndMakeVisible(audioFormatBox);
 
   // ─── 出力解像度選択 ───────────────────────────────────────────
   resolutionBox.addItem(juce::String::fromUTF8("HD  (1920×1080)"), 1);
@@ -138,7 +148,7 @@ DawCastEditor::DawCastEditor(DawCastProcessor &p)
   // 200ms ごとに UI を更新
   startTimer(200);
 
-  setSize(300, 232);
+  setSize(300, 260);
 }
 
 DawCastEditor::~DawCastEditor() { stopTimer(); }
@@ -170,6 +180,7 @@ void DawCastEditor::timerCallback() {
   pathPresetBox.setEnabled(!rec);
   browseButton.setEnabled(!rec);
   outputFormatBox.setEnabled(!rec);
+  audioFormatBox.setEnabled(!rec);
   resolutionBox.setEnabled(!rec);
 }
 
@@ -215,6 +226,10 @@ void DawCastEditor::resized() {
 
   // 出力フォーマット
   outputFormatBox.setBounds(area.removeFromTop(24));
+
+  area.removeFromTop(4);
+
+  audioFormatBox.setBounds(area.removeFromTop(24));
 
   area.removeFromTop(4);
 

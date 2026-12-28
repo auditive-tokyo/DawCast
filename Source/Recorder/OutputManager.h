@@ -20,7 +20,7 @@ public:
    * 次の録画ファイルパスを生成して返す。
    * 例: ~/Movies/DawCast/DawCast_2026-05-01_143022.mp4
    */
-  juce::File generateOutputFile(bool proRes = false) const;
+  juce::File generateOutputFile(bool useMov = false) const; // true = .mov、false = .mp4
 
 private:
   juce::File outputDirectory;

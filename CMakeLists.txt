@@ -1,16 +1,26 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(DawCast VERSION 0.1.2)
+# macOS Apple Silicon 専用（arm64 のみ、最低 macOS 12.3 Monterey。ScreenCaptureKit が 12.3+）
+# project() より前に書く。project() が空の値でキャッシュに登録するため、後に書くと効かず、
+# ビルドした Mac の macOS が最低バージョンになる。既存のビルドフォルダに空の値が
+# 残っていても反映されるよう、空のときは FORCE で上書きする。
+# Release ワークフローが、配布物の minos がこの値と一致するかを検査する。
+set(DAWCAST_MACOS_MIN_VERSION "12.3")
+if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${DAWCAST_MACOS_MIN_VERSION}"
+        CACHE STRING "Oldest macOS version the binaries run on." FORCE)
+endif()
+if(NOT CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build arm64 only" FORCE)
+endif()
+
+project(DawCast VERSION 0.1.3)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # SonarQube用のコンパイルコマンド出力
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-# macOS Apple Silicon 専用（arm64 のみ、最低 macOS 12.3 Monterey）
-set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build arm64 only")
-set(CMAKE_OSX_DEPLOYMENT_TARGET "12.3" CACHE STRING "Minimum macOS version (ScreenCaptureKit requires 12.3+)")
 
 # JUCEのパスを指定（CI では -DJUCE_PATH=... で上書き）
 set(JUCE_PATH "/Volumes/AUDITIVE/development/JUCE" CACHE PATH "Path to JUCE")
@@ -102,6 +112,7 @@ target_compile_definitions(DawCastRecorder
     PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
+        DAWCAST_VERSION_STRING="${PROJECT_VERSION}"
 )
 
 target_include_directories(DawCastRecorder
@@ -121,6 +132,7 @@ execute_process(
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_ffmpeg.sh"
         "${DAWCAST_FFMPEG_PREFIX}"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg-src"
+        "${CMAKE_OSX_DEPLOYMENT_TARGET}"
     RESULT_VARIABLE DAWCAST_FFMPEG_BUILD_RESULT
 )
 if(NOT DAWCAST_FFMPEG_BUILD_RESULT EQUAL 0)
@@ -145,6 +157,7 @@ target_link_libraries(DawCastRecorder
         juce::juce_audio_utils
         "-framework ScreenCaptureKit"
         "-framework VideoToolbox"
+        "-framework AudioToolbox"
         "-framework AVFoundation"
         "-framework CoreMedia"
         "-framework CoreVideo"
@@ -249,7 +262,7 @@ target_compile_definitions(DawCastTests PRIVATE
     JUCE_USE_CURL=0
     JUCE_WEB_BROWSER=0
     JucePlugin_Name="DawCast"
-    JucePlugin_VersionString="0.1.2"
+    JucePlugin_VersionString="${PROJECT_VERSION}"
 )
 target_include_directories(DawCastTests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source

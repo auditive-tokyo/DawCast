@@ -30,8 +30,9 @@ private:
   juce::Label pathLabel;
   std::unique_ptr<juce::FileChooser> fileChooser;
 
-  // 出力フォーマット選択 UI
+  // 出力フォーマット選択 UI（映像と音）
   juce::ComboBox outputFormatBox;
+  juce::ComboBox audioFormatBox;
 
   // 出力解像度選択 UI
   juce::ComboBox resolutionBox;

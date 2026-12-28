@@ -119,6 +119,13 @@ public:
    */
   static double regionScreenScaleFactor() noexcept;
 
+  /**
+   * 全画面 / アプリのキャプチャで使うディスプレイ（メインディスプレイ）の画素数。
+   * HiDPI なら見た目の解像度 × 倍率（例: 2560×1080 の HiDPI なら 5120×2160）。
+   * 取れなかったときは false。
+   */
+  static bool captureDisplayPixelSize(int &width, int &height) noexcept;
+
 private:
   struct Impl;
   std::unique_ptr<Impl> impl;

@@ -212,33 +212,37 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
     region.height = regionH;
   }
 
-  // region モードのときは選択範囲を画素数に直したサイズを出力解像度にする。
-  // 選択範囲はポイント単位なので、Retina / HiDPI（倍率 2）では 2 倍する。
-  // キャプチャにも同じサイズを渡し、取り込んだ画素を縮めずにそのまま書き出す。
-  // それ以外は JSON の outputWidth/Height を優先（プラグイン UI で HD/4K 選択）
+  // 出力解像度を決める。
+  // - region モード: 選択範囲を画素数に直したサイズ。選択範囲はポイント単位なので、
+  //   Retina / HiDPI（倍率 2）では 2 倍する。
+  // - 全画面 / アプリ: ディスプレイの縦横比を保ったまま、プラグインで選んだ
+  //   解像度（HD / 4K）の枠に収まる大きさ。16:9 でないディスプレイ
+  //   （ウルトラワイドなど）でも、押し込んで縦横比を崩したり、余白を足したり
+  //   しない（例: 5120×2160 のディスプレイで 4K → 3840×1620）。
+  // どちらも、キャプチャにも同じサイズを渡す（縮小は ScreenCaptureKit が GPU で行い、
+  // swscale は色の変換だけになる）。
   const bool useRegion = modeStr == "region" && regionW > 0 && regionH > 0;
-  const double regionScale =
-      useRegion ? ScreenRecorder::regionScreenScaleFactor() : 1.0;
-  const auto toEvenPixels = [regionScale](int points) {
+  const auto toEven = [](double pixels) {
     // H.264 (yuv420p) は奇数サイズを受け付けないため偶数に切り下げる
-    return std::max(2, static_cast<int>(std::lround(points * regionScale)) & ~1);
+    return std::max(2, static_cast<int>(std::lround(pixels)) & ~1);
   };
   const auto requestedW = static_cast<int>(json["outputWidth"]);
   const auto requestedH = static_cast<int>(json["outputHeight"]);
-  int kOutputWidth;
-  if (useRegion)
-    kOutputWidth = toEvenPixels(regionW);
-  else if (requestedW > 0)
-    kOutputWidth = requestedW;
-  else
-    kOutputWidth = 1920;
-  int kOutputHeight;
-  if (useRegion)
-    kOutputHeight = toEvenPixels(regionH);
-  else if (requestedH > 0)
-    kOutputHeight = requestedH;
-  else
-    kOutputHeight = 1080;
+  const int boxW = requestedW > 0 ? requestedW : 1920;
+  const int boxH = requestedH > 0 ? requestedH : 1080;
+  int kOutputWidth = boxW;
+  int kOutputHeight = boxH;
+  if (useRegion) {
+    const double regionScale = ScreenRecorder::regionScreenScaleFactor();
+    kOutputWidth = toEven(regionW * regionScale);
+    kOutputHeight = toEven(regionH * regionScale);
+  } else if (int dispW = 0, dispH = 0;
+             ScreenRecorder::captureDisplayPixelSize(dispW, dispH)) {
+    const double fit = std::min(static_cast<double>(boxW) / dispW,
+                                static_cast<double>(boxH) / dispH);
+    kOutputWidth = toEven(dispW * fit);
+    kOutputHeight = toEven(dispH * fit);
+  }
   constexpr int kOutputFps = 60;
 
   // ── 保存先ディレクトリ（プラグインから指定された場合は上書き） ────────
@@ -286,13 +290,9 @@ void RecorderApp::beginCapture(const juce::var &json, int regionX, int regionY,
   audioPump->startThread();
 
   // ── ScreenRecorder 起動 ────────────────────────────────────────
-  // 全画面・アプリのキャプチャはネイティブ解像度 (display.width × backingScaleFactor)。
-  // Retina ディスプレイで 4K 選択時は真の 4K、それ以外は swscale で拡縮される。
-  // CustomRegion は出力と同じサイズ（選択範囲 × 倍率）で取り込む。
-  const int captureW = useRegion ? kOutputWidth : 0;
-  const int captureH = useRegion ? kOutputHeight : 0;
-  if (!screenRecorder->startRecording(mode, kOutputFps, captureW, captureH,
-                                      appTarget, region)) {
+  // 出力と同じサイズで取り込む（上の「出力解像度を決める」を参照）。
+  if (!screenRecorder->startRecording(mode, kOutputFps, kOutputWidth,
+                                      kOutputHeight, appTarget, region)) {
     audioPump->stopThread(1000);
     audioPump.reset();
     audioReceiver->close();

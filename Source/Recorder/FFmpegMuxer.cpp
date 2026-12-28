@@ -67,6 +67,8 @@ struct FFmpegMuxer::Impl {
   } stats;
 
   void flushRemainingAudioFifo();
+  void appendSilenceToFifo(int numSamples);
+  void alignTailLengths();
   int64_t ptsFor(double timestampSeconds) const;
   void sendVideoFrame(int64_t pts);
   int64_t repeatVideoUpTo(int64_t pts);
@@ -148,6 +150,44 @@ void FFmpegMuxer::Impl::flushRemainingAudioFifo() {
   audioFrame->pts = audioStartSamples + audioPts; // ループ側と同じ起点
   audioPts += toEncode;
   drainEncoder(audioCtx, audioStream, fmtCtx, audioFrame);
+}
+
+/** FIFO の末尾に無音を numSamples 足す。close() で音を映像の長さに揃えるのに使う。 */
+void FFmpegMuxer::Impl::appendSilenceToFifo(int numSamples) {
+  uint8_t **data = nullptr;
+  const int channels = audioCtx->ch_layout.nb_channels;
+  if (av_samples_alloc_array_and_samples(&data, nullptr, channels, numSamples,
+                                         audioCtx->sample_fmt, 0) < 0)
+    return;
+  av_samples_set_silence(data, 0, numSamples, channels, audioCtx->sample_fmt);
+  std::array<void *, AV_NUM_DATA_POINTERS> planes{};
+  const int planeCount = av_sample_fmt_is_planar(audioCtx->sample_fmt) ? channels : 1;
+  for (int i = 0; i < planeCount && i < AV_NUM_DATA_POINTERS; ++i)
+    planes[static_cast<size_t>(i)] = data[i];
+  av_audio_fifo_write(audioFifo, planes.data(), numSamples);
+  av_freep(&data[0]);
+  av_freep(&data);
+}
+
+/** close() の前に、映像と音の終わりを揃える。
+ *  映像が短いときは最後のフレームを複製して音の終わりまで延ばす。
+ *  音が短いとき（止めた直後にフレームが届く）は、音の末尾に無音を足す。
+ *  どちらかがずれていると、編集アプリで末尾の長さが合わない。 */
+void FFmpegMuxer::Impl::alignTailLengths() {
+  const int sampleRate = audioCtx->sample_rate;
+  const int64_t audioEndSamples =
+      audioStartSamples + audioPts + av_audio_fifo_size(audioFifo);
+  const int64_t endSlot =
+      static_cast<int64_t>(std::llround(static_cast<double>(audioEndSamples) *
+                                        settings.fps / sampleRate)) -
+      1;
+  stats.tailRepeats += repeatVideoUpTo(endSlot);
+
+  const auto videoEndSamples = static_cast<int64_t>(std::llround(
+      static_cast<double>(lastVideoPts + 1) * sampleRate / settings.fps));
+  const int64_t missing = videoEndSamples - audioEndSamples;
+  if (missing > 0 && missing <= sampleRate) // 1 秒を超える差は想定外なので触らない
+    appendSilenceToFifo(static_cast<int>(missing));
 }
 
 /** firstTs を 0 とした時刻を、1/fps 単位の PTS（四捨五入）に直す。 */
@@ -455,24 +495,14 @@ void FFmpegMuxer::close() {
     return;
 
   if (impl->opened) {
-    // 映像を音の終わりまで延ばす（最後のフレームを複製）。
-    // 映像のほうが短いと、編集アプリで末尾の長さがずれる。
     if (impl->audioStartAligned && impl->audioCtx && impl->audioFifo &&
-        impl->lastVideoPts >= 0) {
-      const int64_t audioEndSamples = impl->audioStartSamples +
-                                      impl->audioPts +
-                                      av_audio_fifo_size(impl->audioFifo);
-      const int64_t endSlot =
-          static_cast<int64_t>(std::llround(
-              static_cast<double>(audioEndSamples) * impl->settings.fps /
-              impl->audioCtx->sample_rate)) -
-          1;
-      impl->stats.tailRepeats += impl->repeatVideoUpTo(endSlot);
-    }
+        impl->lastVideoPts >= 0)
+      impl->alignTailLengths();
 
     // 残留音声データをフラッシュ
     if (impl->audioFifo && impl->audioCtx && impl->audioFrame)
-      impl->flushRemainingAudioFifo();
+      while (av_audio_fifo_size(impl->audioFifo) > 0)
+        impl->flushRemainingAudioFifo();
 
     // エンコーダをドレイン（nullptr でフラッシュ）
     drainEncoder(impl->videoCtx, impl->videoStream, impl->fmtCtx, nullptr);

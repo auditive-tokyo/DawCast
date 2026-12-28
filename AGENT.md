@@ -353,6 +353,7 @@ cmake --build build --config Release
   - 受け取りは直列キュー（並列キューだと処理の順が入れ替わり、PTS が戻ったフレームが捨てられる）。`queueDepth = 6`
   - `SCFrameStatusIdle`（画面に変化なし）のフレームは画素が付いていないことがある。その場合は `FFmpegMuxer::repeatLastVideoFrame()` で前のフレームを複製する
   - 色空間は sRGB に固定（`colorSpaceName`）。ファイルには BT.709 と書く
+  - `minimumFrameInterval` は 1/fps の 9 割。ちょうど 1/fps だと、画面の更新がわずかに早く来たフレームを SCK が捨てる（60Hz の画面で 4〜5% 欠けた）
 - `DawCastStreamDelegate`（`SCStreamDelegate`）でストリームエラーを監視
 - 解像度・FPS は `SCStreamConfiguration` で設定（デフォルト: ディスプレイ物理解像度 / 60fps）
 - `ScreenRecorder.mm` は `-fobjc-arc` で ARC 有効（CMakeLists.txt で per-file 設定済み）
@@ -405,7 +406,7 @@ cmake --build build --config Release
 - **ビデオ**:
   - 入力: BGRA（ScreenCaptureKit の `CVPixelBuffer` と一致）
   - `sws_scale` で BGRA → yuv420p（H.264）、uyvy422（`prores_videotoolbox`）または yuv422p10le（`prores_ks`）に変換。係数は BT.709 / limited range。ファイルにも BT.709 / tv range と書く
-  - **60fps 固定で書き出す**。前のフレームとの間が空いたら（SCK は画面に変化がないとフレームを送らないことがある）、前のフレームを複製して埋める。停止時は、映像を音の終わりまで延ばす。同じ枠に 2 枚来たら後のほうを捨てる
+  - **60fps 固定で書き出す**。前のフレームとの間が空いたら（SCK は画面に変化がないとフレームを送らないことがある）、前のフレームを複製して埋める。停止時は、短いほうを長いほうの終わりまで延ばす（映像は最後のフレームを複製、音は無音を足す）。同じ枠に 2 枚来たら後のほうを捨てる
   - H.264 エンコーダ: `h264_videotoolbox`（VideoToolbox HW）。`libx264`（SW）へのフォールバックがコードにあるが、GPL のため FFmpeg に含めていない
   - ProRes エンコーダ: `prores_videotoolbox`（HW）→ `prores_ks`（SW）の順でフォールバック
 - **オーディオ**:
@@ -414,7 +415,7 @@ cmake --build build --config Release
   - `AVAudioFifo` でサイズ可変入力を frame_size（1024 samples）単位に整列
   - エンコーダ: AAC は `aac_at`（320 kbps）→ 内蔵 `aac` の順。内蔵 `aac` は指定より大幅に低いビットレートで出る（320k を指定して 140k 程度）。PCM を選んだときは `pcm_s24le`（.mov）
 - **同期**: 映像の PTS は SCK のタイムスタンプ（mach_absolute_time）を 1/60 秒に丸めたもの。音声の PTS は、FIFO の先頭のサンプルの時刻と映像の最初のフレームの時刻の差から一度だけ決め、以降はサンプル数を足す。映像の最初のフレームより前の音は捨てる
-- **`close()`**: 映像を音の終わりまで複製 → FIFO に残った音声を最終フレームとしてフラッシュ → エンコーダドレイン → `av_write_trailer` → 内訳をログに書く
+- **`close()`**: 映像と音の終わりを揃える（`alignTailLengths()`）→ FIFO に残った音声を空になるまでフラッシュ → エンコーダドレイン → `av_write_trailer` → 内訳をログに書く
 - **ログ**: `~/Library/Logs/DawCast/DawCastRecorder.log`。録画ごとに、届いたフレーム数、変化なしの通知、複製で埋めた数、`writeVideoFrame` の処理時間、音のエンコーダ、エンコード前のピークと 0 dBFS を超えたサンプル数を書く
 - FFmpeg は静的ライブラリ（`libavformat.a` など）としてリンクする（「ビルド手順」を参照）
 
@@ -450,7 +451,7 @@ IPC "stop" → stopCapture()
 - ScreenCaptureKit キャプチャスレッド → `frameCallback` → `FFmpegMuxer::writeVideoFrame()`
 - `muxerLock`（`juce::CriticalSection`）で音声ポンプとフレーム callback の競合を排除
 
-**出力設定**: H.264 または ProRes 422 HQ / 1920×1080（4K も選べる。範囲指定モードでは選んだ範囲の画素数）/ 60fps 固定 / AAC 320 kbps または PCM 24-bit。拡張子は H.264 + AAC なら .mp4、ProRes か PCM を選ぶと .mov
+**出力設定**: H.264 または ProRes 422 HQ / 全画面・アプリはディスプレイの縦横比を保ったまま HD（1920×1080）か 4K（3840×2160）の枠に収まる大きさ（16:9 でないディスプレイでは押し込まず、余白も足さない。例: 5120×2160 のディスプレイで 4K → 3840×1620。キャプチャも同じサイズで行い、縮小は ScreenCaptureKit が GPU で行う）、範囲指定モードでは選んだ範囲の画素数 / 60fps 固定 / AAC 320 kbps または PCM 24-bit。拡張子は H.264 + AAC なら .mp4、ProRes か PCM を選ぶと .mov
 
 #### 8. ✅ パッケージング（実装済み）
 

@@ -14,7 +14,7 @@ if(NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build arm64 only" FORCE)
 endif()
 
-project(DawCast VERSION 0.1.2)
+project(DawCast VERSION 0.1.3)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -112,6 +112,7 @@ target_compile_definitions(DawCastRecorder
     PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
+        DAWCAST_VERSION_STRING="${PROJECT_VERSION}"
 )
 
 target_include_directories(DawCastRecorder
@@ -261,7 +262,7 @@ target_compile_definitions(DawCastTests PRIVATE
     JUCE_USE_CURL=0
     JUCE_WEB_BROWSER=0
     JucePlugin_Name="DawCast"
-    JucePlugin_VersionString="0.1.2"
+    JucePlugin_VersionString="${PROJECT_VERSION}"
 )
 target_include_directories(DawCastTests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source

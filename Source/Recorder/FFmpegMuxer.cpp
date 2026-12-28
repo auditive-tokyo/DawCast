@@ -198,6 +198,8 @@ int64_t FFmpegMuxer::Impl::ptsFor(double timestampSeconds) const {
 
 /** videoFrame（直近のフレームの画素が入っている）を pts でエンコーダに送る。 */
 void FFmpegMuxer::Impl::sendVideoFrame(int64_t pts) {
+  if (videoFrame == nullptr) // close() から呼ばれる経路で、開き損ねていたとき
+    return;
   videoFrame->pts = pts;
   videoFrame->duration = 1;
   drainEncoder(videoCtx, videoStream, fmtCtx, videoFrame);

@@ -14,6 +14,11 @@ struct AudioRingBuffer::Impl {
   int shmFd = -1;
   void *shmMapPtr = nullptr;
 
+  // プラグインごとに違う名前にする。同じ名前だと、挿し直したときに
+  // 古いプラグインが新しいプラグインの共有メモリを消してしまう。
+  const juce::String shmName =
+      DawCastShm::kNamePrefix + juce::Uuid().toString().substring(0, 16);
+
   // 有効なレイアウトポインタ（shm-backed または localLayout）
   DawCastShm::Layout *layout = nullptr;
 
@@ -40,17 +45,25 @@ AudioRingBuffer::~AudioRingBuffer() {
   }
   if (impl->shmFd >= 0) {
     ::close(impl->shmFd);
-    shm_unlink(DawCastShm::kName); // 作成者がリンクを解除する
+    shm_unlink(impl->shmName.toRawUTF8()); // 作成者がリンクを解除する
     impl->shmFd = -1;
   }
 }
 
 // ─── 共有メモリ初期化 ───────────────────────────────────────────────────────
 
+juce::String AudioRingBuffer::getSharedMemoryName() const {
+  return impl->shmFd >= 0 ? impl->shmName : juce::String();
+}
+
 bool AudioRingBuffer::initSharedMemory() {
+  // prepareToPlay() は何度も呼ばれる。確保済みならそのまま使う。
+  if (impl->shmFd >= 0)
+    return true;
+
   const size_t size = sizeof(DawCastShm::Layout);
 
-  int fd = shm_open(DawCastShm::kName, O_CREAT | O_RDWR, 0600);
+  int fd = shm_open(impl->shmName.toRawUTF8(), O_CREAT | O_EXCL | O_RDWR, 0600);
   if (fd < 0) {
     juce::Logger::writeToLog("AudioRingBuffer: shm_open failed: " +
                              juce::String(strerror(errno)));
@@ -61,6 +74,7 @@ bool AudioRingBuffer::initSharedMemory() {
     juce::Logger::writeToLog("AudioRingBuffer: ftruncate failed: " +
                              juce::String(strerror(errno)));
     ::close(fd);
+    shm_unlink(impl->shmName.toRawUTF8());
     return false;
   }
 
@@ -69,6 +83,7 @@ bool AudioRingBuffer::initSharedMemory() {
     juce::Logger::writeToLog("AudioRingBuffer: mmap failed: " +
                              juce::String(strerror(errno)));
     ::close(fd);
+    shm_unlink(impl->shmName.toRawUTF8());
     return false;
   }
 

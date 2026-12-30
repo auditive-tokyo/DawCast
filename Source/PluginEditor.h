@@ -1,4 +1,5 @@
 #pragma once
+#include "ExtraWindowsPanel.h"
 #include "PluginProcessor.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -33,9 +34,14 @@ private:
   // 出力フォーマット選択 UI（映像と音）
   juce::ComboBox outputFormatBox;
   juce::ComboBox audioFormatBox;
+  bool multiFormatShown = false; ///< 複数画面用の形式を表示しているか
+  void showFormats(bool multi);
 
   // 出力解像度選択 UI
   juce::ComboBox resolutionBox;
+
+  // いっしょに録画するウィンドウを選ぶ欄
+  ExtraWindowsPanel extraWindows;
 
   /** プリセット ID (1=Movies, 2=Desktop, 3=Downloads) に対応するフォルダパス。
    */
@@ -43,6 +49,8 @@ private:
 
   /** pathLabel の表示をプロセッサーの outputPath で更新する。 */
   void updatePathDisplay();
+
+  void refreshExtraWindows();
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DawCastEditor)
 };

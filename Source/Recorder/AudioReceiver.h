@@ -30,6 +30,9 @@ public:
    */
   double firstSampleHostSecs() const noexcept;
 
+  /** 今の時刻（mach_absolute_time の秒）。映像・音声の時刻と同じ時計。 */
+  static double hostTimeNowSecs() noexcept;
+
 private:
   struct Impl;
   std::unique_ptr<Impl> impl;

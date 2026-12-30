@@ -16,7 +16,7 @@ Release ワークフローは `cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Re
 
 初回の configure で、`cmake/build_ffmpeg.sh` が FFmpeg のソースをダウンロードし、静的ライブラリとして `third_party/ffmpeg` にビルドする（数分かかる。git には入れない）。2 回目以降は、スクリプトが変わらない限り何もしない。Homebrew の ffmpeg は使わない。
 
-- 有効にしているのは `FFmpegMuxer.cpp` で使う機能だけ（エンコーダ: `h264_videotoolbox` / `prores_videotoolbox` / `prores_ks` / `aac_at` / `aac` / `pcm_s24le`、muxer: mp4 / mov）。新しいエンコーダやフォーマットを使うときは、スクリプトの `--enable-encoder` などに追加する。
+- 有効にしているのは `FFmpegMuxer.cpp` で使う機能だけ（エンコーダ: `h264_videotoolbox` / `prores_videotoolbox` / `aac_at` / `aac` / `pcm_s24le`、muxer: mp4 / mov）。新しいエンコーダやフォーマットを使うときは、スクリプトの `--enable-encoder` などに追加する。
 - GPL の部品（libx264 など）は入れない。FFmpeg のライセンスは LGPL 2.1 以降のまま。
 - 録画アプリは macOS のシステムライブラリ以外に依存しない。Release ワークフローが `otool -L` で確認する。
 

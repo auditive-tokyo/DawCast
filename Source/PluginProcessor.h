@@ -4,6 +4,7 @@
 #include "DSP/RecorderAppLauncher.h"
 #include <atomic>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <vector>
 
 class DawCastProcessor : public juce::AudioProcessor, private juce::Timer {
 public:
@@ -69,6 +70,32 @@ public:
   bool getResolution4K() const noexcept { return resolution4K; }
   void setResolution4K(bool v) noexcept { resolution4K = v; }
 
+  // ─── 追加で録画するウィンドウ ─────────────────────────────────
+  static constexpr int kMaxExtraWindows = 5;
+
+  /** 録画アプリから受け取った、開いているウィンドウと録画できる量。 */
+  struct WindowList {
+    std::vector<IPCClient::WindowSource> windows;
+    juce::String error;       ///< 一覧を取れなかった理由
+    bool supported = false;   ///< ProRes の専用回路があるか
+    double mainPixels = 0.0;  ///< 全画面 / DAW の画素数
+    double windowPixelBudget = 0.0; ///< 追加のウィンドウに使える画素数の合計
+    double bytesPerPixel = 0.0;
+    double freeBytes = 0.0;
+  };
+
+  /** 録画アプリに一覧を頼む。接続していない・録画中なら false。 */
+  bool requestWindowList();
+  WindowList getWindowList() const;
+  /** 一覧が届くたびに増える。0 = まだ届いていない。 */
+  int getWindowListRevision() const noexcept { return windowListRevision.load(); }
+
+  std::vector<IPCClient::WindowSource> getSelectedWindows() const;
+  void setSelectedWindows(std::vector<IPCClient::WindowSource> windows);
+
+  /** 録画を始めたとき、開いていなかったウィンドウの数。 */
+  int getMissingWindowCount() const noexcept { return missingWindows.load(); }
+
   /** ホストアプリ（DAW）の Bundle ID を返す。取得できない場合は空文字列。 */
   static juce::String getHostBundleID() noexcept;
 
@@ -87,10 +114,25 @@ private:
   bool pcmAudio{false};
   bool resolution4K{false};
 
+  void handleStatus(const juce::String &json);
+  void receiveWindowList(const juce::var &status);
+  /** 画面・保存先・解像度の設定を入れた StartParams を作る。 */
+  IPCClient::StartParams withCurrentSettings(IPCClient::StartParams params) const;
+
+  juce::CriticalSection windowLock; ///< windowList と selectedWindows を守る
+  WindowList windowList;
+  std::vector<IPCClient::WindowSource> selectedWindows;
+  std::atomic<int> windowListRevision{0};
+  std::atomic<int> missingWindows{0};
+
   // ── Recorder 自動再起動用 Timer ───────────────────────────
   // "disconnected" ステータス受信時にシングルショットで起動し、
   // Recorder を再起動して IPC を再接続する。
   void timerCallback() override;
+
+  /** 録画アプリの待ち受けが始まるまで、0.5 秒ごとに接続を試す。 */
+  void connectWhenReady(int port, int attemptsLeft);
+  static constexpr int kConnectAttempts = 40; ///< 20 秒
   std::atomic<bool> relaunchScheduled{false};
 
   // ── ダングリング防止 ─────────────────────────────────────

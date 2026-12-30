@@ -1,7 +1,7 @@
 #include "PluginEditor.h"
 
 DawCastEditor::DawCastEditor(DawCastProcessor &p)
-    : AudioProcessorEditor(&p), processorRef(p) {
+    : AudioProcessorEditor(&p), processorRef(p), extraWindows(p) {
   // ─── キャプチャモード選択 ─────────────────────────────────────
   captureModeBox.addItem("Full Screen", 1);
   captureModeBox.addItem("DAW Window", 2);
@@ -88,6 +88,7 @@ DawCastEditor::DawCastEditor(DawCastProcessor &p)
     if (id >= 1 && id <= 3) {
       processorRef.setOutputPath(pathForPreset(id).getFullPathName());
       updatePathDisplay();
+      refreshExtraWindows();
     }
   };
 
@@ -103,6 +104,7 @@ DawCastEditor::DawCastEditor(DawCastProcessor &p)
             processorRef.setOutputPath(result.getFullPathName());
             pathPresetBox.setSelectedId(4, juce::dontSendNotification);
             updatePathDisplay();
+            refreshExtraWindows();
           }
         });
   };
@@ -142,13 +144,16 @@ DawCastEditor::DawCastEditor(DawCastProcessor &p)
                               juce::dontSendNotification);
   resolutionBox.onChange = [this] {
     processorRef.setResolution4K(resolutionBox.getSelectedId() == 2);
+    refreshExtraWindows();
   };
   addAndMakeVisible(resolutionBox);
+
+  addAndMakeVisible(extraWindows);
 
   // 200ms ごとに UI を更新
   startTimer(200);
 
-  setSize(300, 260);
+  setSize(300, 440);
 }
 
 DawCastEditor::~DawCastEditor() { stopTimer(); }
@@ -171,7 +176,11 @@ void DawCastEditor::timerCallback() {
   const juce::String srStr =
       juce::String(processorRef.getCurrentSampleRate() / 1000.0, 1) + "kHz";
   const juce::String connStr = connected ? "" : " [disconnected]";
-  statusLabel.setText("Audio: " + srStr + connStr, juce::dontSendNotification);
+  const int missing = rec ? processorRef.getMissingWindowCount() : 0;
+  const juce::String missingStr =
+      missing > 0 ? "  (" + juce::String(missing) + " window(s) not open)" : "";
+  statusLabel.setText("Audio: " + srStr + connStr + missingStr,
+                      juce::dontSendNotification);
 
   // ボタンの有効 / 無効
   recButton.setEnabled(!rec && processorRef.isRecorderReady());
@@ -179,9 +188,35 @@ void DawCastEditor::timerCallback() {
   captureModeBox.setEnabled(!rec);
   pathPresetBox.setEnabled(!rec);
   browseButton.setEnabled(!rec);
-  outputFormatBox.setEnabled(!rec);
-  audioFormatBox.setEnabled(!rec);
+  showFormats(!processorRef.getSelectedWindows().empty());
+  outputFormatBox.setEnabled(!rec && !multiFormatShown);
+  audioFormatBox.setEnabled(!rec && !multiFormatShown);
   resolutionBox.setEnabled(!rec);
+  extraWindows.update(!rec && connected);
+}
+
+/** ウィンドウをいっしょに録画するときは、形式が決まっている。それを表示する。 */
+void DawCastEditor::showFormats(bool multi) {
+  if (multi == multiFormatShown)
+    return;
+  multiFormatShown = multi;
+  if (multi) {
+    outputFormatBox.setText("Video: ProRes 422 LT  (.mov)",
+                            juce::dontSendNotification);
+    audioFormatBox.setText("Audio: PCM 24-bit  (Audio.wav)",
+                           juce::dontSendNotification);
+  } else {
+    outputFormatBox.setSelectedId(processorRef.getUseProRes() ? 2 : 1,
+                                  juce::dontSendNotification);
+    audioFormatBox.setSelectedId(processorRef.getPcmAudio() ? 2 : 1,
+                                 juce::dontSendNotification);
+  }
+}
+
+/** 全画面の大きさや保存先が変わると、録画できる量も変わるので計算し直す。 */
+void DawCastEditor::refreshExtraWindows() {
+  if (processorRef.getWindowListRevision() > 0)
+    extraWindows.refresh();
 }
 
 juce::String DawCastEditor::formatElapsed(juce::int64 elapsedMs) noexcept {
@@ -235,6 +270,10 @@ void DawCastEditor::resized() {
 
   // 出力解像度
   resolutionBox.setBounds(area.removeFromTop(24));
+
+  area.removeFromTop(6);
+
+  extraWindows.setBounds(area.removeFromTop(174));
 
   area.removeFromTop(4);
 

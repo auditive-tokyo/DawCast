@@ -24,7 +24,7 @@ struct AudioReceiver::Impl {
 
 /** mach_absolute_time() の今の値を秒にする。
  *  SCK の CMSampleBufferGetPresentationTimeStamp と同じ時計。 */
-static double hostTimeNowSecs() noexcept {
+double AudioReceiver::hostTimeNowSecs() noexcept {
   static mach_timebase_info_data_t tbInfo{0, 0};
   if (tbInfo.denom == 0)
     mach_timebase_info(&tbInfo);
@@ -40,11 +40,11 @@ AudioReceiver::~AudioReceiver() { close(); }
 
 // ─── open / close ──────────────────────────────────────────────────────────
 
-bool AudioReceiver::open(const juce::String & /*shmName*/) {
+bool AudioReceiver::open(const juce::String &shmName) {
   const size_t size = sizeof(DawCastShm::Layout);
 
   // プラグインが O_CREAT で作成済みの shm を読み取り専用で開く
-  int fd = shm_open(DawCastShm::kName, O_RDONLY, 0);
+  int fd = shm_open(shmName.toRawUTF8(), O_RDONLY, 0);
   if (fd < 0) {
     juce::Logger::writeToLog(
         "AudioReceiver: shm_open failed: " + juce::String(strerror(errno)) +

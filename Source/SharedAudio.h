@@ -18,7 +18,9 @@
  */
 namespace DawCastShm {
 
-constexpr char kName[] = "dawcast_audio_shm";
+/** 共有メモリの名前の先頭。後ろにプラグインごとの文字列を付け、"start"
+ *  コマンドの shmName で録画アプリに渡す（macOS の上限は 31 文字）。 */
+constexpr char kNamePrefix[] = "dawcast_";
 constexpr int kNumChannels = 2;
 constexpr int kCapacitySamples = 65536; // ~1.4 秒 @ 48kHz
 

@@ -48,10 +48,13 @@ bool RecorderAppLauncher::launch() {
   // macOS TCC が認識する（Ableton ではなく DawCastRecorder
   // 自身に許可が紐づく）。 終了は IPC "quit"
   // コマンドで行う（RecorderAppLauncher::quit() 参照）。
+  // -n: プラグイン 1 つにつき録画アプリを 1 つ起動する。付けないと、挿し直した
+  // ときに終了間際の古い録画アプリが使い回され、新しいポートで待ち受けない。
   port = pickFreePort();
-  const juce::StringArray args{
-      "/usr/bin/open", "--background", app.getFullPathName(),
-      "--args",        "--port",       juce::String(port)};
+  const juce::StringArray args{"/usr/bin/open",       "-n",
+                               "--background",        app.getFullPathName(),
+                               "--args",              "--port",
+                               juce::String(port)};
   running = recorderProcess.start(args);
   return running;
 }

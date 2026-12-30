@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <juce_core/juce_core.h>
+#include <vector>
 
 /**
  * IPCClient
@@ -21,8 +22,26 @@ public:
    *   "application" — 指定アプリのウィンドウのみ
    *   "region"      — ユーザー指定の矩形領域（RecorderApp 統合後に対応）
    */
+  /** 追加で録画するウィンドウ 1 つ分。 */
+  struct WindowSource {
+    juce::int64 id = 0; ///< CGWindowID。ウィンドウを開き直すと変わる
+    juce::String app;
+    juce::String bundleId;
+    juce::String title;
+    int width = 0; ///< 録画するときの画素数
+    int height = 0;
+
+    double pixels() const noexcept {
+      return static_cast<double>(width) * height;
+    }
+    juce::String label() const {
+      return title.isNotEmpty() ? title + "  -  " + app : app;
+    }
+  };
+
   struct StartParams {
     double sampleRate = 48000.0;
+    juce::String shmName; // 音声の共有メモリの名前
     juce::String captureMode =
         "display"; // "display" | "application" | "region"
     juce::String
@@ -36,6 +55,7 @@ public:
     bool pcmAudio = false;  // false = AAC 320 kbps, true = PCM 24-bit（.mov）
     int outputWidth = 0;    // 0 = Recorder デフォルト (1920)
     int outputHeight = 0;   // 0 = Recorder デフォルト (1080)
+    std::vector<WindowSource> windows; // 別ファイルに録画するウィンドウ
   };
 
   /** 録画アプリからのステータス通知 JSON を受け取るコールバック。
@@ -57,6 +77,10 @@ public:
 
   /** start コマンドを JSON で送信する。 */
   void sendStart(const StartParams &params);
+
+  /** 開いているウィンドウの一覧を頼む。返事は {"status":"windows",...}。
+   *  captureMode、outputPath、outputWidth / Height から、録画できる量も計算される。 */
+  void sendListWindows(const StartParams &params);
 
   /** {"cmd":"stop"} を送信する。 */
   void sendStop();

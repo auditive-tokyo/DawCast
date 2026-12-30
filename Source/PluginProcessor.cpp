@@ -12,22 +12,8 @@ DawCastProcessor::DawCastProcessor()
                    .getFullPathName();
 
   // ステータスコールバックを設定
-  ipcClient.setStatusCallback([this](const juce::String &json) {
-    juce::Logger::writeToLog("DawCastPlugin: status from recorder: " + json);
-
-    if (json.contains("\"ready\"")) {
-      // Recorder が接続完了→ REC ボタンを有効化
-      recorderReady.store(true);
-    } else if (json.contains("\"recording\"")) {
-      // Recorder が実際に録画を開始した瞬間にタイマーをスタート
-      recordingStartMs.store(juce::Time::currentTimeMillis());
-    } else if (json.contains("\"cancelled\"") || json.contains("\"error\"") ||
-               json.contains("\"done\"")) {
-      // 録画完了・キャンセル・エラー: 録画フラグとタイマーをリセット
-      recordingActive.store(false);
-      recordingStartMs.store(0);
-    }
-  });
+  ipcClient.setStatusCallback(
+      [this](const juce::String &json) { handleStatus(json); });
 
   // IPC 切断コールバック: Recorder が落ちた（TCC kill, クラッシュ等）→
   // 自動再起動 DAW 終了時は ~DawCastProcessor() が disconnect() を呼ぶため、
@@ -46,6 +32,80 @@ DawCastProcessor::DawCastProcessor()
       });
     }
   });
+}
+
+/** 録画アプリからの通知（IPC の受信スレッドから呼ばれる）。 */
+void DawCastProcessor::handleStatus(const juce::String &json) {
+  juce::Logger::writeToLog("DawCastPlugin: status from recorder: " + json);
+  const juce::var parsed = juce::JSON::parse(json);
+  const juce::String status = parsed["status"].toString();
+
+  if (status == "ready") {
+    // Recorder が接続完了→ REC ボタンを有効化
+    recorderReady.store(true);
+  } else if (status == "recording") {
+    // Recorder が実際に録画を開始した瞬間にタイマーをスタート
+    recordingStartMs.store(juce::Time::currentTimeMillis());
+    missingWindows.store(static_cast<int>(parsed["missingWindows"]));
+  } else if (status == "cancelled" || status == "error" || status == "done") {
+    // 録画完了・キャンセル・エラー: 録画フラグとタイマーをリセット
+    recordingActive.store(false);
+    recordingStartMs.store(0);
+  } else if (status == "windows") {
+    receiveWindowList(parsed);
+  }
+}
+
+void DawCastProcessor::receiveWindowList(const juce::var &status) {
+  WindowList received;
+  received.error = status["error"].toString();
+  received.supported = static_cast<bool>(status["supported"]);
+  received.mainPixels = static_cast<double>(status["mainPixels"]);
+  received.windowPixelBudget = static_cast<double>(status["windowPixelBudget"]);
+  received.bytesPerPixel = static_cast<double>(status["bytesPerPixel"]);
+  received.freeBytes = static_cast<double>(status["freeBytes"]);
+  const juce::var windows = status["windows"];
+  for (int i = 0; i < windows.size(); ++i) {
+    IPCClient::WindowSource window;
+    window.id = static_cast<juce::int64>(windows[i]["id"]);
+    window.app = windows[i]["app"].toString();
+    window.bundleId = windows[i]["bundleId"].toString();
+    window.title = windows[i]["title"].toString();
+    window.width = static_cast<int>(windows[i]["width"]);
+    window.height = static_cast<int>(windows[i]["height"]);
+    received.windows.push_back(window);
+  }
+  {
+    const juce::ScopedLock sl(windowLock);
+    windowList = std::move(received);
+  }
+  windowListRevision.fetch_add(1);
+}
+
+bool DawCastProcessor::requestWindowList() {
+  if (!ipcClient.isConnected() || recordingActive.load())
+    return false;
+  IPCClient::StartParams params;
+  params.captureMode = captureMode;
+  ipcClient.sendListWindows(withCurrentSettings(params));
+  return true;
+}
+
+DawCastProcessor::WindowList DawCastProcessor::getWindowList() const {
+  const juce::ScopedLock sl(windowLock);
+  return windowList;
+}
+
+std::vector<IPCClient::WindowSource>
+DawCastProcessor::getSelectedWindows() const {
+  const juce::ScopedLock sl(windowLock);
+  return selectedWindows;
+}
+
+void DawCastProcessor::setSelectedWindows(
+    std::vector<IPCClient::WindowSource> windows) {
+  const juce::ScopedLock sl(windowLock);
+  selectedWindows = std::move(windows);
 }
 
 DawCastProcessor::~DawCastProcessor() {
@@ -84,14 +144,7 @@ void DawCastProcessor::prepareToPlay(double sampleRate,
   if (!launcher.isRunning()) {
     recorderReady.store(false); // 起動中はグレイアウト
     launcher.launch();
-    // open --background は即時に戻るが Recorder の listen
-    // 開始まで時間がかかる。 800ms 待ってから接続を試みる。失敗しても REC
-    // 押下時に再試行される。
-    juce::Timer::callAfterDelay(
-        800, [this, aliveFlag = alive, port = launcher.currentPort()] {
-          if (aliveFlag->load() && !ipcClient.isConnected())
-            ipcClient.connect(port);
-        });
+    connectWhenReady(launcher.currentPort(), kConnectAttempts);
   } else if (!ipcClient.isConnected()) {
     ipcClient.connect(launcher.currentPort());
   }
@@ -119,6 +172,12 @@ void DawCastProcessor::getStateInformation(juce::MemoryBlock &destData) {
   xml->setAttribute("useProRes", useProRes ? 1 : 0);
   xml->setAttribute("pcmAudio", pcmAudio ? 1 : 0);
   xml->setAttribute("resolution4K", resolution4K ? 1 : 0);
+  for (const auto &window : getSelectedWindows()) {
+    auto *child = xml->createNewChildElement("ExtraWindow");
+    child->setAttribute("app", window.app);
+    child->setAttribute("bundleId", window.bundleId);
+    child->setAttribute("title", window.title);
+  }
   copyXmlToBinary(*xml, destData);
 }
 
@@ -131,10 +190,33 @@ void DawCastProcessor::setStateInformation(const void *data, // NOSONAR - requir
     pcmAudio = xml->getIntAttribute("pcmAudio", pcmAudio ? 1 : 0) != 0;
     resolution4K =
         xml->getIntAttribute("resolution4K", resolution4K ? 1 : 0) != 0;
+
+    // ID は保存しない（DAW を開き直すと変わる）。区別できるように負の番号を振る。
+    std::vector<IPCClient::WindowSource> windows;
+    for (const auto *child : xml->getChildWithTagNameIterator("ExtraWindow")) {
+      IPCClient::WindowSource window;
+      window.id = -1 - static_cast<juce::int64>(windows.size());
+      window.app = child->getStringAttribute("app");
+      window.bundleId = child->getStringAttribute("bundleId");
+      window.title = child->getStringAttribute("title");
+      windows.push_back(window);
+    }
+    setSelectedWindows(std::move(windows));
   }
 }
 
 // ─── 録画制御 ─────────────────────────────────────────────────────────────
+
+IPCClient::StartParams
+DawCastProcessor::withCurrentSettings(IPCClient::StartParams params) const {
+  params.sampleRate = currentSampleRate;
+  params.outputPath = outputPath;
+  params.useProRes = useProRes;
+  params.pcmAudio = pcmAudio;
+  params.outputWidth = resolution4K ? 3840 : 1920;
+  params.outputHeight = resolution4K ? 2160 : 1080;
+  return params;
+}
 
 void DawCastProcessor::startRecording(const IPCClient::StartParams &params) {
   if (recordingActive.load())
@@ -146,19 +228,10 @@ void DawCastProcessor::startRecording(const IPCClient::StartParams &params) {
     return;
   }
 
-  IPCClient::StartParams p = params;
-  p.sampleRate = currentSampleRate;
-  p.outputPath = outputPath;
-  p.useProRes = useProRes;
-  p.pcmAudio = pcmAudio;
-  if (resolution4K) {
-    p.outputWidth = 3840;
-    p.outputHeight = 2160;
-  } else {
-    p.outputWidth = 1920;
-    p.outputHeight = 1080;
-  }
-
+  IPCClient::StartParams p = withCurrentSettings(params);
+  p.windows = getSelectedWindows();
+  p.shmName = ringBuffer.getSharedMemoryName();
+  missingWindows.store(0);
   ipcClient.sendStart(p);
   // タイマーは Recorder からの "recording" 応答で開始する。
   // Region モードはオーバーレイ選択完了後、それ以外は beginCapture() 完了後。
@@ -206,13 +279,24 @@ void DawCastProcessor::timerCallback() {
 
   launcher.relaunch();
 
-  // open --background は即時に戻るため、Recorder のソケット listen 開始を
-  // 少し待ってから接続を試みる。失敗しても次回 REC 押下時に再試行される。
-  // aliveFlag で破棄済み this へのアクセスを防ぐ。
+  connectWhenReady(launcher.currentPort(), kConnectAttempts);
+}
+
+void DawCastProcessor::connectWhenReady(int port, int attemptsLeft) {
+  // open はすぐ戻るが、録画アプリが待ち受けを始めるまでの時間は決まっていない。
+  // つながるまで繰り返す。aliveFlag で破棄済み this へのアクセスを防ぐ。
+  constexpr int kRetryMs = 500;
   juce::Timer::callAfterDelay(
-      800, [this, aliveFlag = alive, port = launcher.currentPort()] {
-        if (aliveFlag->load() && !ipcClient.isConnected())
-          ipcClient.connect(port);
+      kRetryMs, [this, aliveFlag = alive, port, attemptsLeft] {
+        if (!aliveFlag->load() || ipcClient.isConnected() ||
+            port != launcher.currentPort())
+          return;
+        if (ipcClient.connect(port))
+          return;
+        if (attemptsLeft > 1)
+          connectWhenReady(port, attemptsLeft - 1);
+        else
+          juce::Logger::writeToLog("DawCastPlugin: cannot connect to recorder");
       });
 }
 

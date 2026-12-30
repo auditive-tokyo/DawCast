@@ -31,6 +31,9 @@ public:
    */
   bool initSharedMemory();
 
+  /** 共有メモリの名前。プラグインごとに違う。確保していなければ空。 */
+  juce::String getSharedMemoryName() const;
+
   /** processBlock() から呼び出す（リアルタイムスレッド）。 */
   void write(const juce::AudioBuffer<float> &source, int numSamples);
 

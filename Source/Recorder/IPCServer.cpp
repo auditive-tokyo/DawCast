@@ -73,6 +73,11 @@ public:
     }
   }
 
+  bool isConnected() const {
+    const juce::ScopedLock lock(connLock);
+    return currentConn != nullptr;
+  }
+
   void setCommandCallback(IPCServer::CommandCallback cb) {
     commandCallback = std::move(cb);
   }
@@ -96,8 +101,10 @@ void DawCastServerConn::connectionMade() { owner.onConnectionMade(this); }
 void DawCastServerConn::connectionLost() { owner.onConnectionLost(this); }
 
 void DawCastServerConn::messageReceived(const juce::MemoryBlock &message) {
-  juce::String json(static_cast<const char *>(message.getData()),
-                    message.getSize());
+  // String(const char*, size) は 1 バイトを 1 文字として読むので、日本語が壊れる
+    const auto json = juce::String::fromUTF8(
+        static_cast<const char *>(message.getData()),
+        static_cast<int>(message.getSize()));
   owner.onMessage(json);
 }
 
@@ -124,6 +131,8 @@ bool IPCServer::start(int port) {
 }
 
 void IPCServer::stop() { impl->server.stop(); }
+
+bool IPCServer::isConnected() const { return impl->server.isConnected(); }
 
 void IPCServer::sendStatus(const juce::String &jsonStatus) {
   impl->server.sendStatus(jsonStatus);

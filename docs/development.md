@@ -16,7 +16,7 @@ Release ワークフローは `cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Re
 
 初回の configure で、`cmake/build_ffmpeg.sh` が FFmpeg のソースをダウンロードし、静的ライブラリとして `third_party/ffmpeg` にビルドする（数分かかる。git には入れない）。2 回目以降は、スクリプトが変わらない限り何もしない。Homebrew の ffmpeg は使わない。
 
-- 有効にしているのは `FFmpegMuxer.cpp` で使う機能だけ（エンコーダ: `h264_videotoolbox` / `prores_videotoolbox` / `prores_ks` / `aac_at` / `aac` / `pcm_s24le`、muxer: mp4 / mov）。新しいエンコーダやフォーマットを使うときは、スクリプトの `--enable-encoder` などに追加する。
+- 有効にしているのは `FFmpegMuxer.cpp` で使う機能だけ（エンコーダ: `h264_videotoolbox` / `prores_videotoolbox` / `aac_at` / `aac` / `pcm_s24le`、muxer: mp4 / mov）。新しいエンコーダやフォーマットを使うときは、スクリプトの `--enable-encoder` などに追加する。
 - GPL の部品（libx264 など）は入れない。FFmpeg のライセンスは LGPL 2.1 以降のまま。
 - 録画アプリは macOS のシステムライブラリ以外に依存しない。Release ワークフローが `otool -L` で確認する。
 
@@ -34,7 +34,7 @@ Release ワークフローは `cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Re
 
 すべて arm64（Apple Silicon）ビルド。
 
-バージョンは `CMakeLists.txt` の `project(DawCast VERSION x.y.z)` だけで決める。プラグイン、録画アプリ、テストはここから取る。Release ワークフローもここからタグ（`vx.y.z`）を作るので、release にマージする前に上げる（上げ忘れると前のリリースのファイルが上書きされる）。
+バージョンは `CMakeLists.txt` の `project(DawCast VERSION x.y.z)` だけで決める。プラグイン、録画アプリ、テストはここから取る。ベータの間は、配布物の名前とタグにだけ `DAWCAST_VERSION_SUFFIX`（`-beta`）が付く。Release ワークフローもここからタグ（`v0.2.0-beta` など）を作るので、release にマージする前に上げる（同じタグがあると、リリースは止まる）。
 
 ## macOS / Apple Silicon 固有の注意点
 
@@ -43,11 +43,13 @@ Release ワークフローは `cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Re
 - ScreenCaptureKit は macOS 12.3（Monterey）以降
 - VideoToolbox で Apple Silicon Media Engine を使ったハードウェアエンコード
 - arm64 ビルドのみ（`CMAKE_OSX_ARCHITECTURES=arm64`）
-- Hardened Runtime + Notarization が配布時に必要
+- Hardened Runtime + Notarization が配布時に必要。`scripts/package_macos.sh` が、録画アプリ → プラグインの順に Developer ID で署名し、1 つの `.pkg` にまとめて公証を受ける
+  - `--deep` は使わない（録画アプリの entitlement が外れる）。`.pkg` は、別の場所にある同じ ID のアプリを追いかけない設定にする
 - App Sandbox は録画アプリ側で無効（ScreenCaptureKit の制約）
 - Hardened Runtime は配布ビルド（`-DDAWCAST_DISTRIBUTION=ON`）だけで有効にする。開発ビルドでは OFF
   - プラグインと録画アプリの両方に `HARDENED_RUNTIME_ENABLED`。録画アプリには `com.apple.security.device.screen-capture` の entitlement を付ける
-  - 録画アプリは POST_BUILD で `codesign --options runtime --entitlements ... --deep` で署名し直す
+  - 録画アプリは POST_BUILD で `codesign --options runtime --entitlements ... --deep` で ad-hoc 署名し直す。配布するときは、上のスクリプトがこれを Developer ID の署名で置き換える
+- 画面収録の許可は署名と結び付いている。Developer ID 同士の更新では許可が残る（番号と中身の違う 2 つの `.pkg` を続けて入れて確認済み）。「DawCast Dev」や ad-hoc の版と Developer ID の版を入れ替えると、設定画面ではオンのまま録画を断られるので、`tccutil reset ScreenCapture com.auditive.dawcast.recorder` で取り直す
 - 開発ビルドは ad-hoc 署名。`make install` のときに録画アプリを自己署名証明書「DawCast Dev」で署名し直す（ad-hoc だとビルドごとに画面収録の許可を求められる）。VST3 / AU のバンドル自体には `--deep` を付けない（付けると録画アプリの許可が外れる）
 - `Info.plist` に `NSScreenCaptureUsageDescription` と `LSUIElement=true`（Dock に出さない）を CMake の `PLIST_TO_MERGE` で入れる
 - FFmpeg は静的リンクなので、dylib の同梱や `install_name_tool` での書き換えは要らない

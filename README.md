@@ -24,6 +24,7 @@ Insert it on your master channel, press REC, and you're recording.
 - **Audio**: captured directly from DAW's internal audio buffer in `processBlock()` — zero routing setup
 - **Video**: screen capture via ScreenCaptureKit at up to 60fps, hardware-accelerated by Apple Silicon
 - **Output**: H.264 or ProRes 422 HQ video at a constant 60 fps, with AAC 320 kbps or uncompressed 24-bit PCM audio (MP4 for H.264 + AAC, MOV otherwise) — selectable in the plugin UI
+- **Extra windows**: Record up to five plugin or app windows at the same time as separate, synchronized video files, plus one WAV of the master audio (ProRes 422 LT; needs a Mac with a ProRes encoder, which the base M1 does not have)
 - **Two-process architecture**: the recorder runs as a separate background process, so it can never crash your DAW
 
 ## Supported Formats

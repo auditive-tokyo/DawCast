@@ -14,7 +14,11 @@ if(NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build arm64 only" FORCE)
 endif()
 
-project(DawCast VERSION 0.1.3)
+project(DawCast VERSION 0.2.0)
+
+# 配布するファイルの名前とタグに付ける（例: 0.2.0-beta）。正式版では空にする。
+# プラグイン自体のバージョンには数字しか使えないので、上の VERSION には書けない
+set(DAWCAST_VERSION_SUFFIX "-beta")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +63,7 @@ target_sources(DawCastPlugin
     PRIVATE
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
+        Source/ExtraWindowsPanel.cpp
         Source/DSP/AudioRingBuffer.cpp
         Source/DSP/IPCClient.cpp
         Source/DSP/RecorderAppLauncher.cpp
@@ -99,6 +104,9 @@ target_sources(DawCastRecorder
     PRIVATE
         Source/Recorder/Main.cpp
         Source/Recorder/RecorderApp.cpp
+        Source/Recorder/CaptureTrack.cpp
+        Source/Recorder/AudioFileTrack.cpp
+        Source/Recorder/CaptureBudget.cpp
         Source/Recorder/ScreenRecorder.mm
         Source/Recorder/RegionSelectorWindow.mm
         Source/Recorder/RecordingBorderWindow.mm
@@ -165,7 +173,6 @@ target_link_libraries(DawCastRecorder
         # 静的ライブラリは依存される側を後に並べる（pkg-config --static --libs の順）
         "${DAWCAST_FFMPEG_PREFIX}/lib/libavformat.a"
         "${DAWCAST_FFMPEG_PREFIX}/lib/libavcodec.a"
-        "${DAWCAST_FFMPEG_PREFIX}/lib/libswscale.a"
         "${DAWCAST_FFMPEG_PREFIX}/lib/libswresample.a"
         "${DAWCAST_FFMPEG_PREFIX}/lib/libavutil.a"
         "-framework CoreFoundation"
@@ -256,6 +263,7 @@ target_sources(DawCastTests PRIVATE
     Source/DSP/RecorderAppLauncher.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/ExtraWindowsPanel.cpp
     # Tests/TestAudioRingBuffer.cpp  # 追加予定
 )
 target_compile_definitions(DawCastTests PRIVATE

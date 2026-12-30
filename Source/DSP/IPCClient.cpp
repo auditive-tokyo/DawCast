@@ -28,8 +28,10 @@ public:
   }
 
   void messageReceived(const juce::MemoryBlock &message) override {
-    juce::String json(static_cast<const char *>(message.getData()),
-                      message.getSize());
+    // String(const char*, size) は 1 バイトを 1 文字として読むので、日本語が壊れる
+    const auto json = juce::String::fromUTF8(
+        static_cast<const char *>(message.getData()),
+        static_cast<int>(message.getSize()));
     juce::Logger::writeToLog("IPCClient: status received: " + json);
     if (onMessage)
       onMessage(json);
@@ -81,6 +83,7 @@ void IPCClient::sendStart(const StartParams &params) {
   obj->setProperty("cmd", juce::var("start"));
   obj->setProperty("timestamp", juce::var(juce::Time::currentTimeMillis()));
   obj->setProperty("sampleRate", juce::var(params.sampleRate));
+  obj->setProperty("shmName", juce::var(params.shmName));
   obj->setProperty("captureMode", juce::var(params.captureMode));
 
   if (params.captureMode == "application" &&
@@ -106,6 +109,31 @@ void IPCClient::sendStart(const StartParams &params) {
     obj->setProperty("outputHeight", juce::var(params.outputHeight));
   }
 
+  if (!params.windows.empty()) {
+    juce::Array<juce::var> windows;
+    for (const auto &window : params.windows) {
+      auto *item = new juce::DynamicObject(); // NOSONAR - juce::var takes ownership via reference counting
+      item->setProperty("id", window.id);
+      item->setProperty("bundleId", window.bundleId);
+      item->setProperty("title", window.title);
+      windows.add(juce::var(item));
+    }
+    obj->setProperty("windows", windows);
+  }
+
+  sendJsonMessage(impl->connection, juce::var(obj));
+}
+
+void IPCClient::sendListWindows(const StartParams &params) {
+  if (!impl->connection.isConnected())
+    return;
+
+  auto *obj = new juce::DynamicObject(); // NOSONAR - juce::var takes ownership via reference counting
+  obj->setProperty("cmd", juce::var("listWindows"));
+  obj->setProperty("captureMode", params.captureMode);
+  obj->setProperty("outputPath", params.outputPath);
+  obj->setProperty("outputWidth", params.outputWidth);
+  obj->setProperty("outputHeight", params.outputHeight);
   sendJsonMessage(impl->connection, juce::var(obj));
 }
 

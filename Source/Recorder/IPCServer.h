@@ -26,6 +26,9 @@ public:
 
     void stop();
 
+    /** プラグインとつながっているか。 */
+    bool isConnected() const;
+
     /** 接続中のプラグインへステータス JSON を送信する。
      *  例: sendStatus(R"({"status":"recording"})") */
     void sendStatus (const juce::String& jsonStatus);

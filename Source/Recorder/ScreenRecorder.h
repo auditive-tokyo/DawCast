@@ -1,8 +1,11 @@
 #pragma once
 #include <CoreMedia/CoreMedia.h>
+#include <CoreVideo/CoreVideo.h>
+#include <cstdint>
 #include <functional>
 #include <juce_core/juce_core.h>
 #include <string>
+#include <vector>
 
 /**
  * Application モード用のアプリ指定。
@@ -23,6 +26,16 @@ struct ScreenRecorderRegionTarget {
   int height = 0;
 };
 
+/** 画面に出ているウィンドウ 1 つ分の情報（listWindows() の結果）。 */
+struct ScreenRecorderWindowInfo {
+  uint32_t windowID = 0; ///< CGWindowID。ウィンドウを開き直すと変わる
+  std::string appName;
+  std::string bundleID;
+  std::string title;
+  int pixelWidth = 0; ///< 画素数（Retina なら見た目の大きさ × 2）
+  int pixelHeight = 0;
+};
+
 /**
  * ScreenRecorder
  *
@@ -39,6 +52,7 @@ class ScreenRecorder {
 public:
   using ApplicationTarget = ScreenRecorderApplicationTarget;
   using RegionTarget = ScreenRecorderRegionTarget;
+  using WindowInfo = ScreenRecorderWindowInfo;
 
   /**
    * キャプチャ対象の種類。
@@ -65,6 +79,24 @@ public:
      * の UI 選択フロー完成後に対応予定）
      */
     CustomRegion,
+
+    /**
+     * ウィンドウ 1 つだけ。ほかのウィンドウが上に重なっていても、
+     * そのウィンドウの中身だけが撮れる。複数画面の録画で使う。
+     */
+    Window,
+  };
+
+  /** startRecording() の設定。width / height は出力の画素数。 */
+  struct Config {
+    CaptureMode mode = CaptureMode::EntireDisplay;
+    int fps = 60;
+    int width = 0;  ///< 0 = キャプチャ解像度をそのまま使用
+    int height = 0; ///< 0 = キャプチャ解像度をそのまま使用
+    OSType pixelFormat = kCVPixelFormatType_32BGRA;
+    ApplicationTarget appTarget; ///< Application モード用
+    RegionTarget region;         ///< CustomRegion モード用
+    uint32_t windowID = 0;       ///< Window モード用
   };
 
   /**
@@ -84,21 +116,8 @@ public:
    */
   void setFrameCallback(FrameCallback callback);
 
-  /**
-   * 録画を開始する。
-   *
-   * @param mode      キャプチャモード（デフォルト: EntireDisplay）
-   * @param fps       目標フレームレート（デフォルト 60）
-   * @param width     出力幅 px（0 = キャプチャ解像度をそのまま使用）
-   * @param height    出力高さ px（0 = キャプチャ解像度をそのまま使用）
-   * @param appTarget Application モード時のアプリ指定
-   * @param region    CustomRegion モード時の矩形指定
-   * @return false = Screen Recording 権限がない、ディスプレイが見つからない等
-   */
-  bool startRecording(CaptureMode mode = CaptureMode::EntireDisplay,
-                      int fps = 60, int width = 0, int height = 0,
-                      ApplicationTarget appTarget = {},
-                      RegionTarget region = {});
+  /** 録画を開始する。非同期で、失敗したときはログに書く。 */
+  void startRecording(const Config &config);
 
   void stopRecording();
 
@@ -126,9 +145,22 @@ public:
    */
   static bool captureDisplayPixelSize(int &width, int &height) noexcept;
 
+  /**
+   * 画面に出ているウィンドウの一覧を取る（ほかのアプリのものも含む）。
+   * 非同期。callback は任意のスレッドから呼ばれる。取れなかったときは空。
+   */
+  static void
+  listWindows(std::function<void(std::vector<WindowInfo>)> callback);
+
 private:
+  // ScreenCaptureKit の非同期の処理が、このオブジェクトの破棄後に終わることが
+  // あるので、処理の側も Impl を共有して持つ。
   struct Impl;
-  std::unique_ptr<Impl> impl;
+  std::shared_ptr<Impl> impl;
+
+  static void beginStream(const std::shared_ptr<Impl> &state,
+                          void *shareableContent, const Config &config);
+  static void stopStream(const std::shared_ptr<Impl> &state);
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenRecorder)
 };

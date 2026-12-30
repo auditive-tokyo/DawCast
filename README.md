@@ -1,6 +1,6 @@
 # DawCast
 
-**Free VST3/AU Plugin!**
+**Free VST3/AU Plugin!** [Download the beta](https://auditive.tokyo/?p=dsp/dawcast)
 
 [![Open Source](https://img.shields.io/badge/Open%20Source-Yes-22c55e)](https://github.com/auditive-tokyo/DawCast)
 [![License](https://img.shields.io/badge/License-GPLv3%20or%20Commercial-2563eb)](LICENSE.md)
@@ -12,8 +12,6 @@
 > **No virtual audio device. No routing. Just press REC.**  
 > Whether you're creating tutorial videos, sending demos to clients, teaching online lessons,  
 > or prepping content for Instagram Reels — DawCast records your DAW session (audio + screen) from inside the DAW.
-
-[![Watch the demo](https://img.youtube.com/vi/PQeORtuVYRI/maxresdefault.jpg)](https://youtu.be/PQeORtuVYRI)
 
 ## Overview
 
@@ -53,7 +51,28 @@ DAW → Master Channel → DawCast Plugin
 
 ## Installation
 
-Download the latest release from the [GitHub Releases page](https://github.com/auditive-tokyo/DawCast/releases/latest). Installation instructions are included on the release page.
+**[Download DawCast (Beta) from auditive.tokyo](https://auditive.tokyo/?p=dsp/dawcast)**
+
+It's free. Enter your email there and the download page opens right away.
+
+1. Close your DAW.
+2. Double-click the `.pkg` and follow the steps. It installs both the AU and the VST3. To install only one, click **Customize**.
+3. Open your DAW and insert DawCast on the master channel.
+4. When macOS asks, allow **DawCastRecorder** in System Settings > Privacy & Security > Screen Recording.
+
+The installer is signed and notarized by Apple. If you put an earlier version in `~/Library/Audio/Plug-Ins/`, delete that copy so your DAW does not load the old one.
+
+### Updating from 0.1.3 or earlier
+
+The new signature makes macOS treat the recorder as a different app. Recording is refused even though **DawCastRecorder** is still switched on in System Settings. Reset the permission once: close your DAW, run this in Terminal, then open your DAW, press REC and allow DawCastRecorder again.
+
+```
+tccutil reset ScreenCapture com.auditive.dawcast.recorder
+```
+
+Later updates keep the permission. If macOS asks once more when you switch between the AU and the VST3, click **Allow**.
+
+See the [changelog](CHANGELOG.md) for what's new.
 
 ## Background
 

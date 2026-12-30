@@ -14,7 +14,11 @@ if(NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build arm64 only" FORCE)
 endif()
 
-project(DawCast VERSION 0.1.3)
+project(DawCast VERSION 0.2.0)
+
+# 配布するファイルの名前とタグに付ける（例: 0.2.0-beta）。正式版では空にする。
+# プラグイン自体のバージョンには数字しか使えないので、上の VERSION には書けない
+set(DAWCAST_VERSION_SUFFIX "-beta")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -1,6 +1,7 @@
 # Build output
 build/
 build-clangd/
+build-release/
 cmake-build-*/
 
 # FFmpeg（cmake/build_ffmpeg.sh がダウンロード・ビルドする）

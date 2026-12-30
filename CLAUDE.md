@@ -40,4 +40,6 @@ DAW のマスターに挿すだけで、DAW の音と画面を一緒に録画す
 - `main` に直接コミットする。リモートは `origin`。
 - `Source/`、`Resources/`、`CMakeLists.txt` の変更を `main` に push すると、`main` → `release` の PR が自動で作られる（すでに開いていれば更新される）。ドキュメントだけの変更では作られず、リリースも要らない。
 - **その PR をマージするとリリースされる。** 指示がない限りマージしない。
-- マージする前に、`CMakeLists.txt` の `project(DawCast VERSION x.y.z)` を上げる。タグとファイル名はここから作られるので、上げ忘れると前のリリースのファイルが上書きされる。
+- リリースすると、`.pkg` が S3（`auditive-dsp-downloads/dawcast/`）に上がり、`v<バージョン>` のタグが付く。GitHub のリリースページは作らない。変更点は `CHANGELOG.md` に書く。
+- バージョンは `CMakeLists.txt` の `project()` で上げる。ベータの間は `DAWCAST_VERSION_SUFFIX` を `-beta` にする。同じバージョンのタグがあると、リリースは止まる。
+- 署名、`.pkg` の作成、Apple の公証は `scripts/package_macos.sh` が行う。手元でも同じものを動かせる。証明書と公証用のキーは GitHub の環境 `release` のシークレットにあり、`release` ブランチからだけ読める。証明書の期限は 2028-01-29。

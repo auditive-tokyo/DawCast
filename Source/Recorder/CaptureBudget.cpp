@@ -53,6 +53,11 @@ CVPixelBufferRef createTestImage(int width, int height, int seed) {
     return nullptr;
   CVPixelBufferLockBaseAddress(image, 0);
   auto *base = static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(image));
+  if (base == nullptr) {
+    CVPixelBufferUnlockBaseAddress(image, 0);
+    CVPixelBufferRelease(image);
+    return nullptr;
+  }
   const size_t stride = CVPixelBufferGetBytesPerRow(image);
   for (int y = 0; y < height; ++y) {
     auto *row = reinterpret_cast<uint32_t *>( // NOSONAR - 32-bit pixels

@@ -7,6 +7,7 @@
 #import <atomic>
 #import <cmath>
 #import <mutex>
+#import <optional>
 #import <set>
 #import <unistd.h>
 
@@ -279,7 +280,9 @@ struct ThumbnailStats {
   int colourSpread = 0; ///< B / G / R それぞれの最大と最小の差のうち、大きいもの
 };
 
-static ThumbnailStats measureThumbnail(CVPixelBufferRef pixels) {
+/** 画素を読めなければ nullopt。 */
+static std::optional<ThumbnailStats>
+measureThumbnail(CVPixelBufferRef pixels) {
   constexpr size_t kChannels = 4;
   constexpr size_t kAlpha = 3;
   std::array<int, kChannels> low{255, 255, 255, 255};
@@ -287,6 +290,10 @@ static ThumbnailStats measureThumbnail(CVPixelBufferRef pixels) {
   CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
   const auto *base =
       static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(pixels));
+  if (base == nullptr) {
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    return std::nullopt;
+  }
   const size_t stride = CVPixelBufferGetBytesPerRow(pixels);
   const size_t width = CVPixelBufferGetWidth(pixels);
   const size_t height = CVPixelBufferGetHeight(pixels);
@@ -352,21 +359,23 @@ static std::set<CGWindowID> findEmptyWindows(NSArray<SCWindow *> *windows) {
                       CVPixelBufferRef pixels =
                           sample != nullptr ? CMSampleBufferGetImageBuffer(sample)
                                             : nullptr;
+                      const auto stats = pixels != nullptr
+                                             ? measureThumbnail(pixels)
+                                             : std::nullopt;
                       // 撮れなかったものは、中身があるものとして残す
-                      if (pixels == nullptr) {
+                      if (!stats) {
                         juce::Logger::writeToLog(
                             "ScreenRecorder: no thumbnail for window " +
                             juce::String(windowID) + " - " + describe(error));
                       } else {
-                        const auto stats = measureThumbnail(pixels);
                         if (!hasTitle)
                           juce::Logger::writeToLog(
                               "ScreenRecorder: untitled window " +
                               juce::String(windowID) +
-                              " maxAlpha=" + juce::String(stats.maxAlpha) +
+                              " maxAlpha=" + juce::String(stats->maxAlpha) +
                               " colourSpread=" +
-                              juce::String(stats.colourSpread));
-                        if (isEmptyThumbnail(stats, hasTitle)) {
+                              juce::String(stats->colourSpread));
+                        if (isEmptyThumbnail(*stats, hasTitle)) {
                           const std::lock_guard<std::mutex> guard(result->lock);
                           result->empty.insert(windowID);
                         }
